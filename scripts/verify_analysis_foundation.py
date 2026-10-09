@@ -19,6 +19,9 @@ MODULES = (
     "tests.test_malware_analysis_contracts",
     "tests.test_malware_analysis_policy",
     "tests.test_malware_analysis_evidence",
+    "tests.test_malware_analysis_envelope",
+    "tests.test_malware_analysis_retention",
+    "tests.test_malware_analysis_custody",
     "tests.test_malware_analysis_reporting",
     "tests.test_malware_analysis_identity",
     "tests.test_malware_analysis_persistence",
@@ -45,7 +48,8 @@ def main() -> int:
         test.id()
         for test, _ in result.skipped
         if any(
-            name in test.id() for name in ("persistence", "jobs", "identity", "authority", "review")
+            name in test.id()
+            for name in ("persistence", "jobs", "identity", "authority", "review", "custody")
         )
     ]
     receipt = {
