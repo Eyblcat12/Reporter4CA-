@@ -10,7 +10,9 @@ import json
 import os
 import platform
 import sys
+import unicodedata
 import unittest
+from importlib.metadata import version
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +24,7 @@ MODULES = (
     "tests.test_malware_analysis_envelope",
     "tests.test_malware_analysis_retention",
     "tests.test_malware_analysis_custody",
+    "tests.test_malware_analysis_derived_retention",
     "tests.test_malware_analysis_reporting",
     "tests.test_malware_analysis_identity",
     "tests.test_malware_analysis_persistence",
@@ -49,18 +52,55 @@ def main() -> int:
         for test, _ in result.skipped
         if any(
             name in test.id()
-            for name in ("persistence", "jobs", "identity", "authority", "review", "custody")
+            for name in (
+                "persistence",
+                "jobs",
+                "identity",
+                "authority",
+                "review",
+                "custody",
+                "derived_retention",
+            )
         )
     ]
+    from core.malware_analysis.persistence import connect, load_migrations, verify_schema
+
+    # Capture the actual canonicalization runtimes, never a DSN or account secret.
+    # A runtime upgrade still requires historical-corpus requalification.
+    fingerprint_verified = False
+    try:
+        with connect(os.environ["ANALYSIS_TEST_DSN"]) as connection:
+            server_version, sql_unicode, session_timezone = connection.execute(
+                "SELECT current_setting('server_version'),unicode_version(),current_setting('TimeZone')"
+            ).fetchone()
+            schema_version = verify_schema(connection)
+        runtime_fingerprint = {
+            "python": platform.python_version(),
+            "python_unicode": unicodedata.unidata_version,
+            "pydantic": version("pydantic"),
+            "psycopg": version("psycopg"),
+            "postgresql": server_version,
+            "postgresql_unicode": sql_unicode,
+            "postgresql_session_timezone": session_timezone,
+            "schema_version": schema_version,
+            "migration_checksums": {str(item.version): item.sha256 for item in load_migrations()},
+            "unicode_parity_certified": False,
+        }
+        fingerprint_verified = True
+    except Exception as error:
+        # Still emit the failed test receipt when the fixture/runtime probe fails.
+        # Exception text may contain connection details, so record only its type.
+        runtime_fingerprint = {"probe_failed": True, "error_type": type(error).__name__}
     receipt = {
         "suite": "enterprise-foundation",
         "python": platform.python_version(),
+        "runtime_fingerprint": runtime_fingerprint,
         "checks_run": result.testsRun,
         "failures": len(result.failures),
         "errors": len(result.errors),
         "skipped": [{"test": test.id(), "reason": reason} for test, reason in result.skipped],
         "required_skips": required_skips,
-        "passed": result.wasSuccessful() and not required_skips,
+        "passed": result.wasSuccessful() and not required_skips and fingerprint_verified,
         "qualification_scope": "synthetic foundation with real fixture PostgreSQL",
         "release_certified": False,
         "vendor_calls": False,
