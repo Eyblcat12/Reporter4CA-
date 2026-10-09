@@ -24,6 +24,7 @@ MODULES = (
     "tests.test_malware_analysis_persistence",
     "tests.test_malware_analysis_jobs",
     "tests.test_malware_analysis_authority",
+    "tests.test_malware_analysis_review",
 )
 
 
@@ -43,7 +44,9 @@ def main() -> int:
     required_skips = [
         test.id()
         for test, _ in result.skipped
-        if any(name in test.id() for name in ("persistence", "jobs", "identity", "authority"))
+        if any(
+            name in test.id() for name in ("persistence", "jobs", "identity", "authority", "review")
+        )
     ]
     receipt = {
         "suite": "enterprise-foundation",

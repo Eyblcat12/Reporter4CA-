@@ -57,6 +57,7 @@ if (-not $SkipBackend) {
         tests.test_malware_analysis_policy `
         tests.test_malware_analysis_evidence `
         tests.test_malware_analysis_reporting `
+        tests.test_malware_analysis_review.ReviewCommandTests `
         tests.test_rule_engine `
         tests.test_runtime_lifecycle `
         tests.test_scheduled_backup `
