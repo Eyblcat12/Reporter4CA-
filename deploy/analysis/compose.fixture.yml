@@ -1,0 +1,17 @@
+# Disposable synthetic development database, never a production deployment.
+services:
+  postgres:
+    image: postgres:18.3@sha256:7e32e9833a6fb1c92c32552794cb6ed569d51b445a54907d35fc112ef39684db
+    environment:
+      POSTGRES_USER: analysis_fixture
+      POSTGRES_PASSWORD: fixture-local-only
+      POSTGRES_DB: analysis_fixture
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U analysis_fixture -d analysis_fixture"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    labels:
+      reporter.analysis.fixture: "true"

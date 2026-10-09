@@ -53,6 +53,10 @@ if (-not $SkipBackend) {
         tests.test_report_generator `
         tests.test_report_integrity `
         tests.test_report_snapshot `
+        tests.test_malware_analysis_contracts `
+        tests.test_malware_analysis_policy `
+        tests.test_malware_analysis_evidence `
+        tests.test_malware_analysis_reporting `
         tests.test_rule_engine `
         tests.test_runtime_lifecycle `
         tests.test_scheduled_backup `
