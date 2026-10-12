@@ -66,6 +66,7 @@ def inspect_template_pack(
     data: bytes,
     *,
     require_publishable: bool = True,
+    profile_contract: str = "legacy",
 ) -> TemplatePackInspection:
     """Inspect an in-memory pack without extracting or installing it."""
 
@@ -127,7 +128,7 @@ def inspect_template_pack(
     if profile.get("version") != version:
         raise TemplatePackError("Pack and profile versions do not match.")
 
-    result = validate_template_profile(profile)
+    result = validate_template_profile(profile, profile_contract=profile_contract)
     if require_publishable and not result.publishable:
         reasons = [issue.message for issue in (*result.errors, *result.warnings)]
         detail = reasons[0] if reasons else "Profile did not pass the publication gate."
