@@ -28,6 +28,8 @@ MODULES = (
     "tests.test_malware_analysis_reporting",
     "tests.test_malware_analysis_docx_safety",
     "tests.test_malware_analysis_pack_admission",
+    "tests.test_malware_analysis_native_preparation",
+    "tests.test_malware_analysis_native_render",
     "tests.test_malware_analysis_identity",
     "tests.test_malware_analysis_state_cipher",
     "tests.test_malware_analysis_authorization_state",

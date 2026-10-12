@@ -61,6 +61,8 @@ if (-not $SkipBackend) {
         tests.test_malware_analysis_reporting `
         tests.test_malware_analysis_docx_safety `
         tests.test_malware_analysis_pack_admission `
+        tests.test_malware_analysis_native_preparation `
+        tests.test_malware_analysis_native_render `
         tests.test_malware_analysis_review.ReviewCommandTests `
         tests.test_rule_engine `
         tests.test_runtime_lifecycle `
