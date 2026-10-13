@@ -31,6 +31,7 @@ MODULES = (
     "tests.test_malware_analysis_native_preparation",
     "tests.test_malware_analysis_native_render",
     "tests.test_malware_analysis_artifact_admission",
+    "tests.test_malware_analysis_artifact_store",
     "tests.test_malware_analysis_identity",
     "tests.test_malware_analysis_state_cipher",
     "tests.test_malware_analysis_authorization_state",
