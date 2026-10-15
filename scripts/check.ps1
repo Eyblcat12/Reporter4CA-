@@ -66,6 +66,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_artifact_store"
         "tests.test_malware_analysis_pack_resolver"
         "tests.test_malware_analysis_preview_ack.PreviewAcknowledgementContractTests"
+        "tests.test_malware_analysis_native_ack_protocol"
         "tests.test_malware_analysis_review.ReviewCommandTests"
         "tests.test_rule_engine"
         "tests.test_runtime_lifecycle"
@@ -121,6 +122,10 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_preview_ack_sql"
         "tests.test_malware_analysis_preview_ack_races"
         "tests.test_malware_analysis_preview_ack_completion"
+        "tests.test_malware_analysis_preview_ack_delivery"
+        "tests.test_malware_analysis_native_ack_http_review"
+        "tests.test_malware_analysis_native_ack_http"
+        "tests.test_malware_analysis_native_ack_http_routes"
     )
 
     if ($IncludeEnterpriseAnalysis) {
