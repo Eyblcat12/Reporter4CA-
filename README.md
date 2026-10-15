@@ -190,8 +190,25 @@ powershell -ExecutionPolicy Bypass -File .\scripts\start-reporter.ps1 -Developme
 powershell -ExecutionPolicy Bypass -File .\scripts\check.ps1
 ```
 
-Quality gate gồm backend/API regression tests, frontend component tests và
-production build. E2E chính:
+Mặc định, quality gate chạy backend/API desktop và các test phân tích offline
+không cần thư viện enterprise, frontend component tests và production build.
+Nhánh phân tích malware có profile riêng:
+
+```powershell
+# Cài cả hai hashed lock trong môi trường phát triển riêng.
+.\apps\backend\.venv\Scripts\python.exe -m pip install --require-hashes -r apps/backend/requirements-dev.lock.txt -r apps/backend/requirements-enterprise.lock.txt
+# Chỉ dùng PostgreSQL fixture riêng, không dùng database vận hành.
+# Cấu hình ANALYSIS_TEST_DSN và ANALYSIS_TEST_DB_ACK=fixture-only trước khi chạy.
+pwsh -ExecutionPolicy Bypass -File .\scripts\check.ps1 -SkipFrontend -IncludeEnterpriseAnalysis
+.\apps\backend\.venv\Scripts\python.exe .\scripts\verify_analysis_foundation.py
+```
+
+Profile enterprise hiện được kiểm nghiệm bằng PowerShell 7 (`pwsh`), giữ toàn bộ test desktop/offline và bổ sung các test cần
+PostgreSQL/JWT/mã hóa; thiếu cấu hình fixture hoặc có test bị bỏ qua sẽ thất bại.
+Các thư viện enterprise không được thêm vào bộ cài desktop mặc định. Profile này
+không bật tính năng, listener hay đăng nhập SSO trong ứng dụng hiện tại.
+
+E2E chính:
 
 ```powershell
 cd apps\frontend

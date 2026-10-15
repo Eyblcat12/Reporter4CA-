@@ -1,6 +1,7 @@
 param(
     [switch]$SkipBackend,
-    [switch]$SkipFrontend
+    [switch]$SkipFrontend,
+    [switch]$IncludeEnterpriseAnalysis
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,82 +31,116 @@ if (-not $SkipBackend) {
     if ($LASTEXITCODE -ne 0) {
         throw "Template Studio merge boundary failed with exit code $LASTEXITCODE."
     }
-    Write-Step "Running backend regression suite..."
-    & $Python -m unittest -v `
-        tests.test_api_import `
-        tests.test_api_integration `
-        tests.test_api_errors `
-        tests.test_dashboard_summary `
-        tests.test_data_quality `
-        tests.test_database_migrations `
-        tests.test_docx_field_updater `
-        tests.test_docx_golden `
-        tests.test_fast_cell_path `
-        tests.test_incident_validation `
-        tests.test_plugin_manager `
-        tests.test_performance_harness `
-        tests.test_prepared_template `
-        tests.test_preview_benchmark_summary `
-        tests.test_preview_artifacts `
-        tests.test_profile_renderer_benchmark `
-        tests.test_profile_renderer `
-        tests.test_report_jobs `
-        tests.test_report_generator `
-        tests.test_report_integrity `
-        tests.test_report_snapshot `
-        tests.test_malware_analysis_contracts `
-        tests.test_malware_analysis_policy `
-        tests.test_malware_analysis_evidence `
-        tests.test_malware_analysis_envelope `
-        tests.test_malware_analysis_retention `
-        tests.test_malware_analysis_reporting `
-        tests.test_malware_analysis_docx_safety `
-        tests.test_malware_analysis_pack_admission `
-        tests.test_malware_analysis_native_preparation `
-        tests.test_malware_analysis_native_render `
-        tests.test_malware_analysis_artifact_admission `
-        tests.test_malware_analysis_artifact_store `
-        tests.test_malware_analysis_artifact_custody `
-        tests.test_malware_analysis_artifact_preview `
-        tests.test_malware_analysis_pack_resolver `
-        tests.test_malware_analysis_resolved_preview `
-        tests.test_malware_analysis_artifact_migration `
-        tests.test_malware_analysis_artifact_sql `
-        tests.test_malware_analysis_review.ReviewCommandTests `
-        tests.test_rule_engine `
-        tests.test_runtime_lifecycle `
-        tests.test_scheduled_backup `
-        tests.test_system_health `
-        tests.test_soak_harness `
-        tests.test_synthetic_template_pilot `
-        tests.test_template_categories `
-        tests.test_template_blueprint `
-        tests.test_template_mapping_workspace `
-        tests.test_template_library `
-        tests.test_template_editor_drafts `
-        tests.test_template_pack_catalog `
-        tests.test_template_pack_fuzz_harness `
-        tests.test_template_pilot `
-        tests.test_template_pilot_matrix `
-        tests.test_template_pilot_preflight `
-        tests.test_template_pack_preview `
-        tests.test_template_pack_publish `
-        tests.test_template_pack_validation `
-        tests.test_template_packs `
-        tests.test_template_pack_runtime `
-        tests.test_template_studio_prototype `
-        tests.test_template_studio_workbench_v2 `
-        tests.test_template_workspace_retention `
-        tests.test_template_workspace_transfer `
-        tests.test_compact_prototype_integration `
-        tests.test_clean_source_validator `
-        tests.test_template_schema `
-        tests.test_template_studio_documentation `
-        tests.test_template_studio_merge_gate `
-        tests.test_threat_intelligence `
-        tests.test_tracking_import `
-        tests.test_upload_limits `
-        tests.test_workspace_backup
+    $BaselineTestModules = @(
+        "tests.test_api_import"
+        "tests.test_api_integration"
+        "tests.test_api_errors"
+        "tests.test_dashboard_summary"
+        "tests.test_data_quality"
+        "tests.test_database_migrations"
+        "tests.test_docx_field_updater"
+        "tests.test_docx_golden"
+        "tests.test_fast_cell_path"
+        "tests.test_incident_validation"
+        "tests.test_plugin_manager"
+        "tests.test_performance_harness"
+        "tests.test_prepared_template"
+        "tests.test_preview_benchmark_summary"
+        "tests.test_preview_artifacts"
+        "tests.test_profile_renderer_benchmark"
+        "tests.test_profile_renderer"
+        "tests.test_report_jobs"
+        "tests.test_report_generator"
+        "tests.test_report_integrity"
+        "tests.test_report_snapshot"
+        "tests.test_malware_analysis_contracts"
+        "tests.test_malware_analysis_policy"
+        "tests.test_malware_analysis_evidence"
+        "tests.test_malware_analysis_envelope"
+        "tests.test_malware_analysis_retention"
+        "tests.test_malware_analysis_reporting"
+        "tests.test_malware_analysis_docx_safety"
+        "tests.test_malware_analysis_pack_admission"
+        "tests.test_malware_analysis_native_preparation"
+        "tests.test_malware_analysis_native_render"
+        "tests.test_malware_analysis_artifact_store"
+        "tests.test_malware_analysis_pack_resolver"
+        "tests.test_malware_analysis_review.ReviewCommandTests"
+        "tests.test_rule_engine"
+        "tests.test_runtime_lifecycle"
+        "tests.test_scheduled_backup"
+        "tests.test_system_health"
+        "tests.test_soak_harness"
+        "tests.test_synthetic_template_pilot"
+        "tests.test_template_categories"
+        "tests.test_template_blueprint"
+        "tests.test_template_mapping_workspace"
+        "tests.test_template_library"
+        "tests.test_template_editor_drafts"
+        "tests.test_template_pack_catalog"
+        "tests.test_template_pack_fuzz_harness"
+        "tests.test_template_pilot"
+        "tests.test_template_pilot_matrix"
+        "tests.test_template_pilot_preflight"
+        "tests.test_template_pack_preview"
+        "tests.test_template_pack_publish"
+        "tests.test_template_pack_validation"
+        "tests.test_template_packs"
+        "tests.test_template_pack_runtime"
+        "tests.test_template_studio_prototype"
+        "tests.test_template_studio_workbench_v2"
+        "tests.test_template_workspace_retention"
+        "tests.test_template_workspace_transfer"
+        "tests.test_compact_prototype_integration"
+        "tests.test_clean_source_validator"
+        "tests.test_template_schema"
+        "tests.test_template_studio_documentation"
+        "tests.test_template_studio_merge_gate"
+        "tests.test_threat_intelligence"
+        "tests.test_tracking_import"
+        "tests.test_upload_limits"
+        "tests.test_workspace_backup"
+    )
+    $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_artifact_admission"
+        "tests.test_malware_analysis_artifact_custody"
+        "tests.test_malware_analysis_artifact_preview"
+        "tests.test_malware_analysis_resolved_preview"
+        "tests.test_malware_analysis_native_preview_protocol"
+        "tests.test_malware_analysis_native_response"
+        "tests.test_malware_analysis_native_http_security"
+        "tests.test_malware_analysis_native_http_routes"
+        "tests.test_malware_analysis_native_metadata"
+        "tests.test_malware_analysis_native_http"
+        "tests.test_malware_analysis_native_http_delivery"
+        "tests.test_malware_analysis_artifact_migration"
+        "tests.test_malware_analysis_artifact_sql"
+    )
+
+    if ($IncludeEnterpriseAnalysis) {
+        if ([string]::IsNullOrWhiteSpace($env:ANALYSIS_TEST_DSN) -or $env:ANALYSIS_TEST_DB_ACK -cne "fixture-only") {
+            throw "Enterprise analysis checks require ANALYSIS_TEST_DSN and ANALYSIS_TEST_DB_ACK=fixture-only."
+        }
+        & $Python -c "import psycopg, jwt, cryptography"
+        if ($LASTEXITCODE -ne 0) {
+            throw "Install the hashed development and enterprise dependency locks before enterprise checks."
+        }
+        Write-Step "Running desktop/offline and enterprise regression suites; every skip fails qualification..."
+        $SelectedTestModules = $BaselineTestModules + $EnterpriseTestModules
+        $EnterpriseTestRunner = @'
+import sys
+import unittest
+suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
+result = unittest.TextTestRunner(verbosity=2).run(suite)
+if result.skipped:
+    print("Enterprise qualification rejects skipped tests.", file=sys.stderr)
+raise SystemExit(0 if result.wasSuccessful() and not result.skipped else 1)
+'@
+        & $Python -c $EnterpriseTestRunner @SelectedTestModules
+    } else {
+        Write-Step "Running desktop/offline regression suite; enterprise suites require -IncludeEnterpriseAnalysis..."
+        & $Python -m unittest -v @BaselineTestModules
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "Backend checks failed with exit code $LASTEXITCODE."
     }
