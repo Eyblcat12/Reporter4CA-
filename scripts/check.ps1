@@ -65,6 +65,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_native_render"
         "tests.test_malware_analysis_artifact_store"
         "tests.test_malware_analysis_pack_resolver"
+        "tests.test_malware_analysis_preview_ack.PreviewAcknowledgementContractTests"
         "tests.test_malware_analysis_review.ReviewCommandTests"
         "tests.test_rule_engine"
         "tests.test_runtime_lifecycle"
@@ -115,6 +116,11 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_native_http_delivery"
         "tests.test_malware_analysis_artifact_migration"
         "tests.test_malware_analysis_artifact_sql"
+        "tests.test_malware_analysis_preview_ack.PreviewAcknowledgementPostgresTests"
+        "tests.test_malware_analysis_preview_ack_migration"
+        "tests.test_malware_analysis_preview_ack_sql"
+        "tests.test_malware_analysis_preview_ack_races"
+        "tests.test_malware_analysis_preview_ack_completion"
     )
 
     if ($IncludeEnterpriseAnalysis) {
