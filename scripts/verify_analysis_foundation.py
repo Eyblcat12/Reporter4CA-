@@ -38,6 +38,8 @@ MODULES = (
     "tests.test_malware_analysis_resolved_preview",
     "tests.test_malware_analysis_native_preview_protocol",
     "tests.test_malware_analysis_native_ack_protocol",
+    "tests.test_malware_analysis_integrated_projection",
+    "tests.test_malware_analysis_integrated_projection_review",
     "tests.test_malware_analysis_native_response",
     "tests.test_malware_analysis_native_http_security",
     "tests.test_malware_analysis_native_http_routes",

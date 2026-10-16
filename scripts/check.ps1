@@ -67,6 +67,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_pack_resolver"
         "tests.test_malware_analysis_preview_ack.PreviewAcknowledgementContractTests"
         "tests.test_malware_analysis_native_ack_protocol"
+        "tests.test_malware_analysis_integrated_projection"
+        "tests.test_malware_analysis_integrated_projection_review"
         "tests.test_malware_analysis_review.ReviewCommandTests"
         "tests.test_rule_engine"
         "tests.test_runtime_lifecycle"
