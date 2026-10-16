@@ -55,6 +55,8 @@ if (-not $SkipBackend) {
         "tests.test_report_snapshot"
         "tests.test_malware_analysis_contracts"
         "tests.test_malware_analysis_policy"
+        "tests.test_malware_analysis_context_edit_policy"
+        "tests.test_malware_analysis_integrated_context.IntegratedContextCommandTests"
         "tests.test_malware_analysis_evidence"
         "tests.test_malware_analysis_envelope"
         "tests.test_malware_analysis_retention"
@@ -110,6 +112,10 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_integrated_context.IntegratedContextPostgresTests"
+        "tests.test_malware_analysis_integrated_context_migration"
+        "tests.test_malware_analysis_integrated_context_sql"
+        "tests.test_malware_analysis_integrated_context_review"
         "tests.test_malware_analysis_artifact_admission"
         "tests.test_malware_analysis_artifact_custody"
         "tests.test_malware_analysis_artifact_preview"
