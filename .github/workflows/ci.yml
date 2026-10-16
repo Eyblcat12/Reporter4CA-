@@ -30,8 +30,21 @@ jobs:
       - name: Install backend dependencies
         run: python -m pip install --require-hashes -r apps/backend/requirements-dev.lock.txt
       - name: Protect default renderer and templates on pull requests
+        id: renderer_boundary
         if: github.event_name == 'pull_request'
-        run: python scripts/check_template_studio_merge.py --base-ref ${{ github.event.pull_request.base.sha }}
+        run: python scripts/check_template_studio_merge.py --base-ref ${{ github.event.pull_request.base.sha }} --emit-github-output
+      - name: Verify exact reviewed FULL renderer seam and legacy output contracts
+        if: steps.renderer_boundary.outputs.seam_exception_used == 'true'
+        run: >-
+          python -m unittest -v
+          tests.test_report_generator
+          tests.test_report_integrity
+          tests.test_docx_golden
+          tests.test_report_snapshot
+          tests.test_malware_analysis_integrated_generator
+          tests.test_malware_analysis_integrated_renderer
+          tests.test_malware_analysis_integrated_renderer_review
+          tests.test_reviewed_generator_seam_gate
       - name: Run backend quality gate (including DOCX integrity)
         shell: pwsh
         run: ./scripts/check.ps1 -SkipFrontend

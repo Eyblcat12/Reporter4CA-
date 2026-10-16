@@ -254,6 +254,7 @@ class ReportBuilder:
         metrics: PerformanceMetrics | None = None,
         check_cancelled: Any | None = None,
         on_build_progress: Any | None = None,
+        integrated_full_plan: Any | None = None,
     ) -> None:
         self.data = data
         self.title = title
@@ -264,9 +265,36 @@ class ReportBuilder:
         self.metrics = metrics
         self.check_cancelled = check_cancelled
         self.on_build_progress = on_build_progress
+        self.integrated_full_plan = integrated_full_plan
+        self._integrated_full_state = None
+        self._integrated_full_captures = None
 
     def build(self) -> Any:
         """Tạo document python-docx theo report_type."""
+        # A reusable builder never carries XML captures from a previous build.
+        self._integrated_full_state = None
+        self._integrated_full_captures = None
+        if self.integrated_full_plan is not None:
+            # Optional enterprise code is loaded only for an explicit inert plan.
+            # Reconstruct all pins before opening or preparing any DOCX template.
+            from core.malware_analysis.reporting.integrated_renderer import (
+                validate_integrated_full_plan,
+            )
+
+            self._integrated_full_state = validate_integrated_full_plan(
+                self.integrated_full_plan,
+                self.data,
+                template_path=self.template_path,
+                report_type=self.report_type,
+                title=self.title,
+                organization=self.organization,
+                assessment_date=self.assessment_date,
+            )
+            self._integrated_full_captures = {
+                "asset_placeholders": {},
+                "group_ends": {},
+                "ioc_end": None,
+            }
         document, using_template, _template_mode, _resolved_template = _create_base_document(
             self.template_path,
             report_type=self.report_type,
@@ -327,6 +355,19 @@ class ReportBuilder:
             manifest = build_report_manifest(data, self.report_type.value)
         with _performance_phase(self.metrics, "integrityVerify"):
             verification = verify_report_document(document, manifest)
+        if self.integrated_full_plan is not None:
+            if verification.get("valid") is not True or verification.get(
+                "verificationSkipped", False
+            ):
+                raise ValueError("INTEGRATED_BASELINE_INVALID")
+            from core.malware_analysis.reporting.integrated_renderer import finish_integrated_full
+
+            manifest, verification = finish_integrated_full(
+                document,
+                self.integrated_full_plan,
+                self._integrated_full_captures,
+                manifest,
+            )
         document._reporter_manifest = manifest
         document._reporter_integrity = verification
         return document
@@ -362,6 +403,12 @@ class ReportBuilder:
             data,
             include_servers=include_servers,
             include_clients=include_clients,
+            integrated_captures=self._integrated_full_captures,
+            asset_ids_by_kind=(
+                self._integrated_full_state["asset_ids_by_kind"]
+                if self._integrated_full_state is not None
+                else None
+            ),
         )
         _add_remediation_section(
             document,
@@ -370,7 +417,11 @@ class ReportBuilder:
             include_clients=include_clients,
         )
         _add_ioc_section(
-            document, data, include_servers=include_servers, include_clients=include_clients
+            document,
+            data,
+            include_servers=include_servers,
+            include_clients=include_clients,
+            integrated_captures=self._integrated_full_captures,
         )
         _add_recommendations_section(
             document,
@@ -598,7 +649,10 @@ def generate_report(
     metrics: PerformanceMetrics | None = None,
     check_cancelled: Any | None = None,
     on_build_progress: Any | None = None,
+    integrated_full_plan: Any | None = None,
 ) -> Any:
+    if integrated_full_plan is not None and report_type not in (ReportType.FULL, "full"):
+        raise ValueError("INTEGRATED_FULL_REPORT_TYPE_REQUIRED")
     if isinstance(report_type, str):
         try:
             report_type = ReportType(report_type)
@@ -615,6 +669,7 @@ def generate_report(
         metrics=metrics,
         check_cancelled=check_cancelled,
         on_build_progress=on_build_progress,
+        integrated_full_plan=integrated_full_plan,
     )
     return builder.build()
 
@@ -1836,35 +1891,72 @@ def _add_investigation_section(
     *,
     include_servers: bool = True,
     include_clients: bool = True,
+    integrated_captures: Any | None = None,
+    asset_ids_by_kind: Any | None = None,
 ) -> None:
     servers, clients = _report_assets(data)
     _add_heading(document, "Phân tích điều tra", level=1)
     if include_servers:
         _add_heading(document, "Phân tích điều tra máy chủ", level=2)
-        _add_investigation_assets(document, servers, "máy chủ")
+        end = _add_investigation_assets(
+            document,
+            servers,
+            "máy chủ",
+            integrated_captures=integrated_captures,
+            asset_kind="server",
+            asset_ids=(asset_ids_by_kind["server"] if asset_ids_by_kind is not None else None),
+        )
+        if integrated_captures is not None:
+            integrated_captures["group_ends"]["server"] = end
     if include_clients:
         _add_heading(document, "Phân tích điều tra máy trạm", level=2)
-        _add_investigation_assets(document, clients, "máy trạm")
+        end = _add_investigation_assets(
+            document,
+            clients,
+            "máy trạm",
+            integrated_captures=integrated_captures,
+            asset_kind="client",
+            asset_ids=(asset_ids_by_kind["client"] if asset_ids_by_kind is not None else None),
+        )
+        if integrated_captures is not None:
+            integrated_captures["group_ends"]["client"] = end
 
 
 def _add_investigation_assets(
     document: Any,
     assets: list[dict[str, Any]],
     scope_label: str,
-) -> None:
+    *,
+    integrated_captures: Any | None = None,
+    asset_kind: str | None = None,
+    asset_ids: Any | None = None,
+) -> Any:
+    # UUIDs come from the reconstructed inventory in validated loop order.
+    # Object identity only joins that original loop to its filtered subset;
+    # display names and post-render paragraph positions never select an asset.
+    uuid_by_object = (
+        {id(asset): asset_id for asset, asset_id in zip(assets, asset_ids, strict=True)}
+        if integrated_captures is not None
+        else None
+    )
     anomalous_assets = [asset for asset in assets if _has_confirmed_anomaly(asset)]
     if not anomalous_assets:
-        _add_body_paragraph(
+        paragraph = _add_body_paragraph(
             document,
             f"Không ghi nhận {scope_label} có dấu hiệu bất thường cần phân tích điều tra.",
         )
-        return
+        return paragraph._p
+    end = None
     for asset in anomalous_assets:
         _add_heading(document, str(asset.get("hostname") or DEFAULT_TEXT_VALUE), level=3)
-        _add_body_paragraph(
+        paragraph = _add_body_paragraph(
             document,
             "Nội dung phân tích điều tra do người thực hiện bổ sung.",
         )
+        end = paragraph._p
+        if integrated_captures is not None:
+            integrated_captures["asset_placeholders"][(asset_kind, uuid_by_object[id(asset)])] = end
+    return end
 
 
 def _add_remediation_section(
@@ -1923,6 +2015,7 @@ def _add_ioc_section(
     *,
     include_servers: bool = True,
     include_clients: bool = True,
+    integrated_captures: Any | None = None,
 ) -> None:
     from core.threat_intelligence import collect_iocs
 
@@ -1945,6 +2038,8 @@ def _add_ioc_section(
         column_widths_mm=[14, 38, 108],
     )
     _style_table(table, left_align_columns={1, 2})
+    if integrated_captures is not None:
+        integrated_captures["ioc_end"] = table._tbl
 
 
 def _add_recommendations_section(
