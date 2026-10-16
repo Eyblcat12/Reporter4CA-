@@ -134,6 +134,7 @@ jobs:
     env:
       ANALYSIS_TEST_DSN: postgresql://analysis_fixture:fixture-local-only@127.0.0.1:5432/analysis_fixture
       ANALYSIS_TEST_DB_ACK: fixture-only
+      ANALYSIS_TEST_LOCAL_PORT: "5432"
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
