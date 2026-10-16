@@ -57,6 +57,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_policy"
         "tests.test_malware_analysis_context_edit_policy"
         "tests.test_malware_analysis_integrated_context.IntegratedContextCommandTests"
+        "tests.test_malware_analysis_integrated_binding.IntegratedBindingCommandTests"
         "tests.test_malware_analysis_evidence"
         "tests.test_malware_analysis_envelope"
         "tests.test_malware_analysis_retention"
@@ -112,10 +113,15 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_review.ReviewClockFixturePostgresTests"
         "tests.test_malware_analysis_integrated_context.IntegratedContextPostgresTests"
         "tests.test_malware_analysis_integrated_context_migration"
         "tests.test_malware_analysis_integrated_context_sql"
         "tests.test_malware_analysis_integrated_context_review"
+        "tests.test_malware_analysis_integrated_binding.IntegratedBindingPostgresTests"
+        "tests.test_malware_analysis_integrated_binding_review"
+        "tests.test_malware_analysis_integrated_admission"
+        "tests.test_malware_analysis_integrated_admission_review"
         "tests.test_malware_analysis_artifact_admission"
         "tests.test_malware_analysis_artifact_custody"
         "tests.test_malware_analysis_artifact_preview"
