@@ -46,6 +46,7 @@ MODULES = (
     "tests.test_malware_analysis_integrated_export_models",
     "tests.test_malware_analysis_integrated_export_models_review",
     "tests.test_malware_analysis_integrated_export_wire",
+    "tests.test_malware_analysis_report_owner_schema_checkout",
     "tests.test_malware_analysis_integrated_artifact_store",
     "tests.test_malware_analysis_integrated_artifact_store_review",
     "tests.test_malware_analysis_native_store_durability_review",
