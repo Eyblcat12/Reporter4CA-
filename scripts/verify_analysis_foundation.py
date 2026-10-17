@@ -60,6 +60,8 @@ MODULES = (
     "tests.test_malware_analysis_integrated_export_authorization_review",
     "tests.test_malware_analysis_owner_role",
     "tests.test_malware_analysis_owner_role_review",
+    "tests.test_malware_analysis_integrated_export_admission",
+    "tests.test_malware_analysis_integrated_export_admission_review",
     "tests.test_malware_analysis_integrated_artifact_ledger",
     "tests.test_malware_analysis_integrated_artifact_ledger_review",
     "tests.test_malware_analysis_integrated_artifact_access",
