@@ -69,9 +69,14 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_artifact_store"
         "tests.test_malware_analysis_integrated_artifact_models"
         "tests.test_malware_analysis_integrated_artifact_models_review"
+        "tests.test_malware_analysis_integrated_export_models"
+        "tests.test_malware_analysis_integrated_export_models_review"
+        "tests.test_malware_analysis_integrated_export_wire"
         "tests.test_malware_analysis_integrated_artifact_store"
         "tests.test_malware_analysis_integrated_artifact_store_review"
         "tests.test_malware_analysis_native_store_durability_review"
+        "tests.test_legacy_workspace_guard"
+        "tests.test_legacy_workspace_guard_review"
         "tests.test_malware_analysis_pack_resolver"
         "tests.test_malware_analysis_preview_ack.PreviewAcknowledgementContractTests"
         "tests.test_malware_analysis_native_ack_protocol"
@@ -160,7 +165,24 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_native_ack_http_review"
         "tests.test_malware_analysis_native_ack_http"
         "tests.test_malware_analysis_native_ack_http_routes"
+        "tests.test_malware_analysis_integrated_export_sql"
+        "tests.test_malware_analysis_integrated_export_sql_review"
+        "tests.test_malware_analysis_integrated_export_migration"
+        "tests.test_malware_analysis_integrated_export_migration_review"
+        "tests.test_malware_analysis_integrated_export_authorization"
+        "tests.test_malware_analysis_integrated_export_authorization_review"
     )
+
+    if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+        # These suites prove OS-specific behavior and must run on qualified NTFS.
+        # Keep them out of Linux foundation/desktop profiles where they are skipped.
+        $BaselineTestModules += @(
+            "tests.test_malware_analysis_report_owner_lock"
+            "tests.test_malware_analysis_report_owner_lock_review"
+            "tests.test_malware_analysis_report_owner_history"
+            "tests.test_malware_analysis_report_owner_history_review"
+        )
+    }
 
     if ($IncludeEnterpriseAnalysis) {
         if ([string]::IsNullOrWhiteSpace($env:ANALYSIS_TEST_DSN) -or $env:ANALYSIS_TEST_DB_ACK -cne "fixture-only") {
