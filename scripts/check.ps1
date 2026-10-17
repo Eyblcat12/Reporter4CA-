@@ -55,6 +55,8 @@ if (-not $SkipBackend) {
         "tests.test_report_snapshot"
         "tests.test_malware_analysis_contracts"
         "tests.test_malware_analysis_policy"
+        "tests.test_malware_analysis_rights_constraints"
+        "tests.test_malware_analysis_rights_constraints_review"
         "tests.test_malware_analysis_context_edit_policy"
         "tests.test_malware_analysis_integrated_context.IntegratedContextCommandTests"
         "tests.test_malware_analysis_integrated_binding.IntegratedBindingCommandTests"
