@@ -1255,9 +1255,17 @@ class Database:
 _db: Database | None = None
 
 
+def legacy_database_path() -> Path:
+    """Server-selected legacy path; never accepts a browser override."""
+    return _db._path if _db is not None else _DB_PATH
+
+
 def get_db() -> Database:
     """Get or create the module-level Database singleton."""
     global _db
+    from core.legacy_workspace_guard import require_legacy_workspace
+
+    require_legacy_workspace(legacy_database_path())
     if _db is None:
         _db = Database()
         _db.initialize()

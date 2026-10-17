@@ -39,12 +39,13 @@ from core.config import (
     unified_report_scheduler_enabled,
 )
 from core.data_quality import assess_rows
-from core.database import file_sha256, get_db
+from core.database import file_sha256, get_db, legacy_database_path
 from core.docx_field_updater import FieldUpdateResult, refresh_docx_fields
 from core.gui_state import build_payload_from_rows, normalized_payload_to_rows, summarize_rows
 from core.incident_validation import assess_incident_metadata
 from core.input_parser import normalize_payload, parse_input
 from core.input_preprocessor import DEFAULT_SECTION, parse_delimited_text
+from core.legacy_workspace_guard import require_legacy_installation
 from core.performance_metrics import PerformanceMetrics, emit_performance_metrics
 from core.preview_artifacts import (
     ArtifactCorrupt,
@@ -181,6 +182,11 @@ DEFAULT_PLUGINS_DIR = BUNDLE_ROOT / "plugins"
 SAMPLES_DIR = BUNDLE_ROOT / "samples"
 TEMPLATES_DIR = BUNDLE_ROOT / "templates"
 GENERATED_REPORTS_DIR = BUNDLE_ROOT / "data" / "generated"
+
+# Also protect direct router assembly before preview cache startup_sweep runs.
+require_legacy_installation(
+    legacy_database_path(), project_root=PROJECT_ROOT, bundle_root=BUNDLE_ROOT
+)
 
 router = APIRouter(prefix="/api")
 

@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import signal
+import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
@@ -15,9 +16,24 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 REPOSITORY_ROOT = PROJECT_ROOT.parents[1]
 load_dotenv(REPOSITORY_ROOT / ".env")
 
+# Refuse private roots before importing route singletons that sweep preview files
+# or opening legacy log/backup stores. These imports remain stdlib-only.
+from core.database import close_db, get_db, legacy_database_path
+from core.legacy_workspace_guard import (
+    LegacyWorkspaceMiddleware,
+    require_legacy_installation,
+    require_legacy_workspace,
+)
+
+require_legacy_installation(
+    legacy_database_path(),
+    project_root=PROJECT_ROOT,
+    bundle_root=Path(getattr(sys, "_MEIPASS", PROJECT_ROOT)),
+)
+
 from api.errors import install_error_handling
+from api.routes import BUNDLE_ROOT, shutdown_report_scheduler
 from api.routes import router as api_router
-from api.routes import shutdown_report_scheduler
 from core.config import (
     APP_NAME,
     APP_VERSION,
@@ -26,7 +42,6 @@ from core.config import (
     automatic_backup_retention,
     cors_origins,
 )
-from core.database import close_db, get_db
 from core.logging_config import configure_logging
 from core.runtime_lifecycle import runtime_lifecycle
 from core.scheduled_backup import ScheduledBackupManager
@@ -49,8 +64,30 @@ _auto_backups = ScheduledBackupManager(
 )
 
 
+def _require_legacy_workspace():
+    roots = [PROJECT_ROOT, BUNDLE_ROOT, FRONTEND_DIST, AUTO_BACKUP_DIR]
+    # Child roots can themselves be junctions to a different workspace.
+    for root in (PROJECT_ROOT, BUNDLE_ROOT):
+        roots.extend(
+            (
+                root / "templates",
+                root / "data" / "generated",
+                root / "data" / "template_studio",
+                root / "data" / "cache" / "previews",
+            )
+        )
+    # Check the directories actually mounted, rather than only their config name.
+    # This also covers additional trusted static mounts added during assembly.
+    for route in app.router.routes:
+        mounted = getattr(route, "app", None)
+        if isinstance(mounted, StaticFiles):
+            roots.extend(mounted.all_directories)
+    require_legacy_workspace(legacy_database_path(), artifact_roots=tuple(roots))
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    _require_legacy_workspace()
     # Startup
     print("=" * 50)
     print(f"  {APP_NAME} v{APP_VERSION}")
@@ -131,6 +168,9 @@ app.add_middleware(
         "X-Request-ID",
     ],
 )
+
+# Last-added middleware is outermost, before legacy API and static handlers.
+app.add_middleware(LegacyWorkspaceMiddleware, check=_require_legacy_workspace)
 
 # API routes
 app.include_router(api_router)
