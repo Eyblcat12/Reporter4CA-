@@ -1,7 +1,8 @@
 param(
     [switch]$SkipBackend,
     [switch]$SkipFrontend,
-    [switch]$IncludeEnterpriseAnalysis
+    [switch]$IncludeEnterpriseAnalysis,
+    [switch]$IncludeOwnerFixtureQualification
 )
 
 $ErrorActionPreference = "Stop"
@@ -201,6 +202,9 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_owner_credential_canary_entry"
             "tests.test_malware_analysis_owner_credential_canary_cleanup"
             "tests.test_malware_analysis_owner_credential_canary_review"
+            "tests.test_malware_analysis_owner_canary_observation"
+            "tests.test_malware_analysis_owner_canary_observation_review"
+            "tests.test_malware_analysis_owner_fixture_bundle_entry.FixtureBundleEntryTests"
             "tests.test_malware_analysis_owner_fixture_ledger"
             "tests.test_malware_analysis_owner_fixture_ledger_review"
         )
@@ -212,6 +216,7 @@ if (-not $SkipBackend) {
         )
     }
 
+    $SelectedTestModules = $BaselineTestModules
     if ($IncludeEnterpriseAnalysis) {
         if ([string]::IsNullOrWhiteSpace($env:ANALYSIS_TEST_DSN) -or $env:ANALYSIS_TEST_DB_ACK -cne "fixture-only") {
             throw "Enterprise analysis checks require ANALYSIS_TEST_DSN and ANALYSIS_TEST_DB_ACK=fixture-only."
@@ -220,21 +225,43 @@ if (-not $SkipBackend) {
         if ($LASTEXITCODE -ne 0) {
             throw "Install the hashed development and enterprise dependency locks before enterprise checks."
         }
-        Write-Step "Running desktop/offline and enterprise regression suites; every skip fails qualification..."
-        $SelectedTestModules = $BaselineTestModules + $EnterpriseTestModules
-        $EnterpriseTestRunner = @'
+        $SelectedTestModules += $EnterpriseTestModules
+    }
+    $OwnerFixtureTestModules = @(
+        "tests.test_malware_analysis_owner_fixture_bundle"
+        "tests.test_malware_analysis_owner_fixture_bundle_review"
+        "tests.test_malware_analysis_owner_fixture_bundle_entry.FixtureBundleEntryPositiveTests"
+    )
+    if ($IncludeOwnerFixtureQualification) {
+        if ([System.Environment]::OSVersion.Platform -ne [System.PlatformID]::Win32NT) {
+            throw "Owner fixture qualification requires Windows."
+        }
+        if ([string]::IsNullOrWhiteSpace($env:OWNER_BUNDLE_TEST_ROOT) -or
+            $env:OWNER_BUNDLE_TEST_ROOT -cnotmatch '^C:\\ReporterBundleQualification-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' -or
+            -not (Test-Path -LiteralPath $env:OWNER_BUNDLE_TEST_ROOT -PathType Container)) {
+            throw "Owner fixture qualification requires an existing explicit C:\ReporterBundleQualification-UUID synthetic root."
+        }
+        $FixtureRootItem = Get-Item -LiteralPath $env:OWNER_BUNDLE_TEST_ROOT -Force
+        if (($FixtureRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Owner fixture qualification rejects a linked fixture root."
+        }
+        $SelectedTestModules += $OwnerFixtureTestModules
+    }
+    if ($IncludeEnterpriseAnalysis -or $IncludeOwnerFixtureQualification) {
+        Write-Step "Running selected qualification suites; every skip fails qualification..."
+        $QualificationTestRunner = @'
 import sys
 import unittest
 suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[1:])
 result = unittest.TextTestRunner(verbosity=2).run(suite)
 if result.skipped:
-    print("Enterprise qualification rejects skipped tests.", file=sys.stderr)
+    print("Qualification rejects skipped tests.", file=sys.stderr)
 raise SystemExit(0 if result.wasSuccessful() and not result.skipped else 1)
 '@
-        & $Python -c $EnterpriseTestRunner @SelectedTestModules
+        & $Python -c $QualificationTestRunner @SelectedTestModules
     } else {
-        Write-Step "Running desktop/offline regression suite; enterprise suites require -IncludeEnterpriseAnalysis..."
-        & $Python -m unittest -v @BaselineTestModules
+        Write-Step "Running desktop/offline regression suite; extra qualifications require explicit switches..."
+        & $Python -m unittest -v @SelectedTestModules
     }
     if ($LASTEXITCODE -ne 0) {
         throw "Backend checks failed with exit code $LASTEXITCODE."
