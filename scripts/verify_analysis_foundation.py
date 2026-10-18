@@ -127,6 +127,9 @@ MODULES = (
     "tests.test_malware_analysis_authority",
     "tests.test_malware_analysis_review",
     "tests.test_malware_analysis_review_http_protocol",
+    "tests.test_malware_analysis_observables",
+    "tests.test_malware_analysis_offline_vt",
+    "tests.test_malware_analysis_offline_vt_review",
     "tests.test_malware_analysis_review_http",
     "tests.test_malware_analysis_custody_revocation_http",
 )
