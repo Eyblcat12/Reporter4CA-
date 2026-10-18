@@ -57,6 +57,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_policy"
         "tests.test_malware_analysis_rights_constraints"
         "tests.test_malware_analysis_rights_constraints_review"
+        "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimePureBoundaryTests"
         "tests.test_malware_analysis_context_edit_policy"
         "tests.test_malware_analysis_integrated_context.IntegratedContextCommandTests"
         "tests.test_malware_analysis_integrated_binding.IntegratedBindingCommandTests"
@@ -188,6 +189,14 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_report_owner_lock_review"
             "tests.test_malware_analysis_report_owner_history"
             "tests.test_malware_analysis_report_owner_history_review"
+            "tests.test_malware_analysis_owner_platform_windows"
+            "tests.test_malware_analysis_owner_platform_windows_review"
+            "tests.test_malware_analysis_owner_platform_security_review"
+            "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentLocalTests"
+        )
+        $EnterpriseTestModules += @(
+            "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
+            "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentFactoryTests"
         )
     }
 

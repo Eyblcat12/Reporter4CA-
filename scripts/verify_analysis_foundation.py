@@ -22,6 +22,7 @@ MODULES = (
     "tests.test_malware_analysis_policy",
     "tests.test_malware_analysis_rights_constraints",
     "tests.test_malware_analysis_rights_constraints_review",
+    "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimePureBoundaryTests",
     "tests.test_malware_analysis_context_edit_policy",
     "tests.test_malware_analysis_integrated_context",
     "tests.test_malware_analysis_integrated_context_migration",
