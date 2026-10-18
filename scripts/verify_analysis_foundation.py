@@ -126,6 +126,9 @@ MODULES = (
     "tests.test_malware_analysis_jobs",
     "tests.test_malware_analysis_authority",
     "tests.test_malware_analysis_review",
+    "tests.test_malware_analysis_review_http_protocol",
+    "tests.test_malware_analysis_review_http",
+    "tests.test_malware_analysis_custody_revocation_http",
 )
 
 
@@ -159,6 +162,8 @@ def main() -> int:
                 "current_session",
                 "metadata_delivery",
                 "http_metadata",
+                "review_http",
+                "custody_revocation_http",
                 "binding_lifecycle",
                 "content_access",
                 "retention_identity",

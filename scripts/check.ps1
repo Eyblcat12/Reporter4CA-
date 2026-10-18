@@ -92,6 +92,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_integrated_renderer_review"
         "tests.test_reviewed_generator_seam_gate"
         "tests.test_malware_analysis_review.ReviewCommandTests"
+        "tests.test_malware_analysis_review_http_protocol"
         "tests.test_rule_engine"
         "tests.test_runtime_lifecycle"
         "tests.test_scheduled_backup"
@@ -128,6 +129,8 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_review_http"
+        "tests.test_malware_analysis_custody_revocation_http"
         "tests.test_malware_analysis_review.ReviewClockFixturePostgresTests"
         "tests.test_malware_analysis_integrated_context.IntegratedContextPostgresTests"
         "tests.test_malware_analysis_integrated_context_migration"
