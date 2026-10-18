@@ -193,10 +193,13 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_owner_platform_windows_review"
             "tests.test_malware_analysis_owner_platform_security_review"
             "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentLocalTests"
+            "tests.test_malware_analysis_report_owner_service_entry"
         )
         $EnterpriseTestModules += @(
             "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
             "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentFactoryTests"
+            "tests.test_malware_analysis_report_owner_service"
+            "tests.test_malware_analysis_report_owner_service_review"
         )
     }
 
