@@ -194,6 +194,9 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_owner_platform_security_review"
             "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentLocalTests"
             "tests.test_malware_analysis_report_owner_service_entry"
+            "tests.test_malware_analysis_owner_deployment_plan"
+            "tests.test_malware_analysis_owner_deployment_plan_review"
+            "tests.test_malware_analysis_owner_deployment_plan_entry"
         )
         $EnterpriseTestModules += @(
             "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
