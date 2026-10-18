@@ -130,6 +130,9 @@ MODULES = (
     "tests.test_malware_analysis_observables",
     "tests.test_malware_analysis_offline_vt",
     "tests.test_malware_analysis_offline_vt_review",
+    "tests.test_malware_analysis_offline_inspection_protocol",
+    "tests.test_malware_analysis_offline_inspection",
+    "tests.test_malware_analysis_offline_inspection_review",
     "tests.test_malware_analysis_review_http",
     "tests.test_malware_analysis_custody_revocation_http",
 )
@@ -166,6 +169,7 @@ def main() -> int:
                 "metadata_delivery",
                 "http_metadata",
                 "review_http",
+                "offline_inspection",
                 "custody_revocation_http",
                 "binding_lifecycle",
                 "content_access",

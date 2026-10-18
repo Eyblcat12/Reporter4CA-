@@ -93,6 +93,7 @@ if (-not $SkipBackend) {
         "tests.test_reviewed_generator_seam_gate"
         "tests.test_malware_analysis_review.ReviewCommandTests"
         "tests.test_malware_analysis_review_http_protocol"
+        "tests.test_malware_analysis_offline_inspection_protocol"
         "tests.test_malware_analysis_observables"
         "tests.test_malware_analysis_offline_vt"
         "tests.test_malware_analysis_offline_vt_review"
@@ -132,6 +133,8 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_offline_inspection"
+        "tests.test_malware_analysis_offline_inspection_review"
         "tests.test_malware_analysis_review_http"
         "tests.test_malware_analysis_custody_revocation_http"
         "tests.test_malware_analysis_review.ReviewClockFixturePostgresTests"
