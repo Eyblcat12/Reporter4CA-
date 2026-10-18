@@ -207,6 +207,9 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_owner_fixture_bundle_entry.FixtureBundleEntryTests"
             "tests.test_malware_analysis_owner_fixture_ledger"
             "tests.test_malware_analysis_owner_fixture_ledger_review"
+            "tests.test_malware_analysis_owner_fixture_installer"
+            "tests.test_malware_analysis_owner_fixture_installer_review"
+            "tests.test_malware_analysis_owner_fixture_installer_entry"
         )
         $EnterpriseTestModules += @(
             "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
