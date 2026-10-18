@@ -201,6 +201,8 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_owner_credential_canary_entry"
             "tests.test_malware_analysis_owner_credential_canary_cleanup"
             "tests.test_malware_analysis_owner_credential_canary_review"
+            "tests.test_malware_analysis_owner_fixture_ledger"
+            "tests.test_malware_analysis_owner_fixture_ledger_review"
         )
         $EnterpriseTestModules += @(
             "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
