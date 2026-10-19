@@ -116,6 +116,9 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_pack_resolver_v2_review"
         "tests.test_malware_analysis_preview_ack_v2"
         "tests.test_malware_analysis_preview_ack_v2_review"
+        "tests.test_malware_analysis_native_admission_v2.NativeAdmissionV2PureTests"
+        "tests.test_malware_analysis_native_admission_v2_review"
+        "tests.test_malware_analysis_lossless_native_sql.LosslessNativeMigrationTests"
         "tests.test_malware_analysis_lossless_binding_service.LosslessBindingServicePureTests"
         "tests.test_malware_analysis_lossless_binding_sql.LosslessBindingMigrationTests"
         "tests.test_malware_analysis_lossless_binding_service_review"
@@ -164,6 +167,12 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_native_admission_v2.NativeAdmissionV2PostgresTests"
+        "tests.test_malware_analysis_native_admission_v2_security"
+        "tests.test_malware_analysis_lossless_native_sql.LosslessNativeSqlPostgresTests"
+        "tests.test_malware_analysis_lossless_native_sql.LosslessNativeLegacySqlPostgresTests"
+        "tests.test_malware_analysis_lossless_native_sql_review"
+        "tests.test_malware_analysis_artifact_ledger_v2"
         "tests.test_malware_analysis_lossless_binding_service.LosslessBindingServicePostgresTests"
         "tests.test_malware_analysis_lossless_binding_sql.LosslessBindingSqlPostgresTests"
         "tests.test_malware_analysis_lossless_binding_sql_review"
