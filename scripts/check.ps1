@@ -98,6 +98,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_offline_vt"
         "tests.test_malware_analysis_offline_vt_review"
         "tests.test_malware_analysis_lossless_successor"
+        "tests.test_malware_analysis_exact_citation_batch"
         "tests.test_malware_analysis_offline_selection_models"
         "tests.test_malware_analysis_offline_selection_builder"
         "tests.test_malware_analysis_offline_selection_http.SelectionRawASGITests"
@@ -142,6 +143,8 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_exact_citation_batch_review"
+        "tests.test_malware_analysis_exact_citation_fallback"
         "tests.test_malware_analysis_offline_selection"
         "tests.test_malware_analysis_offline_selection_review"
         "tests.test_malware_analysis_offline_selection_http.SelectionHTTPPostgresTests"
