@@ -98,6 +98,14 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_offline_vt"
         "tests.test_malware_analysis_offline_vt_review"
         "tests.test_malware_analysis_lossless_successor"
+        "tests.test_malware_analysis_lossless_binding"
+        "tests.test_malware_analysis_lossless_binding_review"
+        "tests.test_malware_analysis_lossless_projection"
+        "tests.test_malware_analysis_lossless_projection_review"
+        "tests.test_malware_analysis_exact_display"
+        "tests.test_malware_analysis_exact_display_review"
+        "tests.test_malware_analysis_lossless_pack"
+        "tests.test_malware_analysis_lossless_pack_review"
         "tests.test_malware_analysis_exact_citation_batch"
         "tests.test_malware_analysis_offline_selection_models"
         "tests.test_malware_analysis_offline_selection_builder"
@@ -143,6 +151,7 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_lossless_snapshot_access"
         "tests.test_malware_analysis_exact_citation_batch_review"
         "tests.test_malware_analysis_exact_citation_fallback"
         "tests.test_malware_analysis_offline_selection"

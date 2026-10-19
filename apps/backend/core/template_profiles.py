@@ -66,6 +66,22 @@ MALWARE_REQUIREMENTS = MappingProxyType(
 )
 MALWARE_REPORT_REQUIREMENTS = MappingProxyType({"malware_analysis": tuple(MALWARE_REQUIREMENTS)})
 
+# ADR47 successor is explicitly opt-in and archive-distinct. These data-only
+# constants keep default/legacy imports independent of enterprise packages.
+MALWARE_EXACT_PROFILE_CONTRACT = "malware_analysis_exact_v2"
+MALWARE_EXACT_REQUIREMENTS = MappingProxyType(
+    {
+        "report.title": SemanticRequirement("exact_text", "metadata.title"),
+        **{
+            f"malware.{block}": SemanticRequirement("exact_rich_text", f"malware_exact.{block}")
+            for block in MALWARE_BLOCKS
+        },
+    }
+)
+MALWARE_EXACT_REPORT_REQUIREMENTS = MappingProxyType(
+    {"malware_analysis": tuple(MALWARE_EXACT_REQUIREMENTS)}
+)
+
 
 COMMON_REQUIREMENTS = {
     "report.title": SemanticRequirement("text", "metadata.title"),
@@ -228,9 +244,15 @@ def validate_template_profile(
     elif profile_contract == MALWARE_PROFILE_CONTRACT:
         requirements = MALWARE_REQUIREMENTS
         report_requirements = MALWARE_REPORT_REQUIREMENTS
+    elif profile_contract == MALWARE_EXACT_PROFILE_CONTRACT:
+        requirements = MALWARE_EXACT_REQUIREMENTS
+        report_requirements = MALWARE_EXACT_REPORT_REQUIREMENTS
     else:
         raise ValueError("Unsupported profile contract.")
-    malware_contract = profile_contract == MALWARE_PROFILE_CONTRACT
+    malware_contract = profile_contract in (
+        MALWARE_PROFILE_CONTRACT,
+        MALWARE_EXACT_PROFILE_CONTRACT,
+    )
 
     errors: list[ProfileIssue] = []
     warnings: list[ProfileIssue] = []
