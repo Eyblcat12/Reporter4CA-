@@ -143,6 +143,8 @@ MODULES = (
     "tests.test_malware_analysis_native_preparation_v2_review",
     "tests.test_malware_analysis_native_render_v2",
     "tests.test_malware_analysis_native_render_v2_review",
+    "tests.test_malware_analysis_artifact_identity_v2",
+    "tests.test_malware_analysis_artifact_identity_v2_review",
     "tests.test_malware_analysis_lossless_snapshot_access",
     "tests.test_malware_analysis_exact_citation_batch",
     "tests.test_malware_analysis_exact_citation_batch_review",

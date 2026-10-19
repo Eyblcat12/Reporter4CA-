@@ -110,6 +110,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_native_preparation_v2_review"
         "tests.test_malware_analysis_native_render_v2"
         "tests.test_malware_analysis_native_render_v2_review"
+        "tests.test_malware_analysis_artifact_identity_v2"
+        "tests.test_malware_analysis_artifact_identity_v2_review"
         "tests.test_malware_analysis_exact_citation_batch"
         "tests.test_malware_analysis_offline_selection_models"
         "tests.test_malware_analysis_offline_selection_builder"
