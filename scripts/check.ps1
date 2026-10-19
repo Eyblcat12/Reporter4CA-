@@ -99,6 +99,9 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_offline_vt_review"
         "tests.test_malware_analysis_lossless_successor"
         "tests.test_malware_analysis_offline_selection_models"
+        "tests.test_malware_analysis_offline_selection_builder"
+        "tests.test_malware_analysis_offline_selection_http.SelectionRawASGITests"
+        "tests.test_malware_analysis_offline_selection_http.SelectionFactoryTests"
         "tests.test_malware_analysis_offline_selection_protocol"
         "tests.test_malware_analysis_offline_selection_protocol_review"
         "tests.test_malware_analysis_lossless_boundary_contracts"
@@ -139,6 +142,9 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_offline_selection"
+        "tests.test_malware_analysis_offline_selection_review"
+        "tests.test_malware_analysis_offline_selection_http.SelectionHTTPPostgresTests"
         "tests.test_malware_analysis_draft_persistence_helper"
         "tests.test_malware_analysis_lossless_review"
         "tests.test_malware_analysis_lossless_independent.LosslessIndependentPostgresTests"
