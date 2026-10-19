@@ -98,6 +98,9 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_offline_vt"
         "tests.test_malware_analysis_offline_vt_review"
         "tests.test_malware_analysis_lossless_successor"
+        "tests.test_malware_analysis_offline_selection_models"
+        "tests.test_malware_analysis_offline_selection_protocol"
+        "tests.test_malware_analysis_offline_selection_protocol_review"
         "tests.test_malware_analysis_lossless_boundary_contracts"
         "tests.test_malware_analysis_lossless_independent.LosslessIndependentTests"
         "tests.test_rule_engine"
@@ -136,6 +139,7 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_draft_persistence_helper"
         "tests.test_malware_analysis_lossless_review"
         "tests.test_malware_analysis_lossless_independent.LosslessIndependentPostgresTests"
         "tests.test_malware_analysis_offline_inspection"
