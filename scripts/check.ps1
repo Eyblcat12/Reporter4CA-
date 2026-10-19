@@ -112,6 +112,9 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_native_render_v2_review"
         "tests.test_malware_analysis_artifact_identity_v2"
         "tests.test_malware_analysis_artifact_identity_v2_review"
+        "tests.test_malware_analysis_lossless_binding_service.LosslessBindingServicePureTests"
+        "tests.test_malware_analysis_lossless_binding_sql.LosslessBindingMigrationTests"
+        "tests.test_malware_analysis_lossless_binding_service_review"
         "tests.test_malware_analysis_exact_citation_batch"
         "tests.test_malware_analysis_offline_selection_models"
         "tests.test_malware_analysis_offline_selection_builder"
@@ -157,6 +160,10 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_lossless_binding_service.LosslessBindingServicePostgresTests"
+        "tests.test_malware_analysis_lossless_binding_sql.LosslessBindingSqlPostgresTests"
+        "tests.test_malware_analysis_lossless_binding_sql_review"
+        "tests.test_malware_analysis_lossless_binding_revocation"
         "tests.test_malware_analysis_lossless_snapshot_access"
         "tests.test_malware_analysis_exact_citation_batch_review"
         "tests.test_malware_analysis_exact_citation_fallback"
