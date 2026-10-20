@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "apps/backend")]
 MODULES = (
+    "tests.test_malware_analysis_identity_optional_imports",
     "tests.test_malware_analysis_contracts",
     "tests.test_malware_analysis_policy",
     "tests.test_malware_analysis_rights_constraints",
@@ -29,6 +30,7 @@ MODULES = (
     "tests.test_malware_analysis_integrated_context_sql",
     "tests.test_malware_analysis_integrated_context_review",
     "tests.test_malware_analysis_integrated_binding",
+    "tests.test_malware_analysis_integrated_binding_v2",
     "tests.test_malware_analysis_integrated_binding_review",
     "tests.test_malware_analysis_integrated_admission",
     "tests.test_malware_analysis_integrated_admission_review",
@@ -80,6 +82,9 @@ MODULES = (
     "tests.test_malware_analysis_resolved_preview",
     "tests.test_malware_analysis_native_preview_protocol",
     "tests.test_malware_analysis_native_ack_protocol",
+    "tests.test_malware_analysis_native_ack_protocol_v2",
+    "tests.test_malware_analysis_native_http_v2",
+    "tests.test_malware_analysis_artifact_custody_v2_full_sources",
     "tests.test_malware_analysis_integrated_projection",
     "tests.test_malware_analysis_integrated_projection_review",
     "tests.test_malware_analysis_integrated_generator",
@@ -149,6 +154,8 @@ MODULES = (
     "tests.test_malware_analysis_pack_resolver_v2_review",
     "tests.test_malware_analysis_preview_ack_v2",
     "tests.test_malware_analysis_preview_ack_v2_review",
+    "tests.test_malware_analysis_artifact_custody_v2",
+    "tests.test_malware_analysis_artifact_custody_v2_review",
     "tests.test_malware_analysis_native_admission_v2",
     "tests.test_malware_analysis_native_admission_v2_review",
     "tests.test_malware_analysis_native_admission_v2_security",
