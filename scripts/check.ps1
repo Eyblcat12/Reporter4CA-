@@ -219,6 +219,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_integrated_binding_v2_sql_review"
         "tests.test_malware_analysis_integrated_binding_v2_service.IntegratedBindingV2ServicePostgresTests"
         "tests.test_malware_analysis_integrated_binding_v2_service_review.IntegratedBindingV2ServiceIndependentPostgresTests"
+        "tests.test_malware_analysis_integrated_binding_v2_full_sources"
         "tests.test_malware_analysis_integrated_binding_review"
         "tests.test_malware_analysis_integrated_admission"
         "tests.test_malware_analysis_integrated_admission_review"
