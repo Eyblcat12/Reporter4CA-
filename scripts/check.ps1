@@ -71,6 +71,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_integrated_projection_v2"
         "tests.test_malware_analysis_integrated_preparation_v2"
         "tests.test_malware_analysis_integrated_generator_v2"
+        "tests.test_malware_analysis_integrated_renderer_v2"
+        "tests.test_malware_analysis_integrated_renderer_v2_review"
         "tests.test_malware_analysis_evidence"
         "tests.test_malware_analysis_envelope"
         "tests.test_malware_analysis_retention"

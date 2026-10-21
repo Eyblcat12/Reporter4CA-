@@ -39,6 +39,8 @@ MODULES = (
     "tests.test_malware_analysis_integrated_projection_v2",
     "tests.test_malware_analysis_integrated_preparation_v2",
     "tests.test_malware_analysis_integrated_generator_v2",
+    "tests.test_malware_analysis_integrated_renderer_v2",
+    "tests.test_malware_analysis_integrated_renderer_v2_review",
     "tests.test_malware_analysis_integrated_binding_review",
     "tests.test_malware_analysis_integrated_admission",
     "tests.test_malware_analysis_integrated_admission_review",
