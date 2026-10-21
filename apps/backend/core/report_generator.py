@@ -239,6 +239,21 @@ class ReportType(str, Enum):
 # ---------------------------------------------------------------------------
 
 
+def _validate_integrated_plan_options(report_type, full_plan, exact_plan):
+    if full_plan is not None and exact_plan is not None:
+        raise ValueError("INTEGRATED_PLAN_CONFLICT")
+    if exact_plan is not None:
+        from core.report_integrated_exact_contract import IntegratedExactRenderPlan
+
+        if type(exact_plan) is not IntegratedExactRenderPlan:
+            raise ValueError("INTEGRATED_EXACT_PLAN_INVALID")
+        if type(report_type) not in (str, ReportType):
+            raise ValueError("INTEGRATED_EXACT_REPORT_TYPE_REQUIRED")
+        kind = report_type.value if type(report_type) is ReportType else report_type
+        if kind not in {"full", "server_only", "client_only"} or kind != exact_plan.report_type:
+            raise ValueError("INTEGRATED_EXACT_REPORT_TYPE_REQUIRED")
+
+
 class ReportBuilder:
     """Wraps report generation with configurable report_type support."""
 
@@ -255,7 +270,11 @@ class ReportBuilder:
         check_cancelled: Any | None = None,
         on_build_progress: Any | None = None,
         integrated_full_plan: Any | None = None,
+        integrated_exact_plan: Any | None = None,
     ) -> None:
+        _validate_integrated_plan_options(report_type, integrated_full_plan, integrated_exact_plan)
+        if integrated_exact_plan is not None and type(report_type) is str:
+            report_type = ReportType(report_type)
         self.data = data
         self.title = title
         self.organization = organization
@@ -266,14 +285,51 @@ class ReportBuilder:
         self.check_cancelled = check_cancelled
         self.on_build_progress = on_build_progress
         self.integrated_full_plan = integrated_full_plan
+        self.integrated_exact_plan = integrated_exact_plan
+        self._integrated_exact_state = None
+        self._integrated_exact_captures = None
         self._integrated_full_state = None
         self._integrated_full_captures = None
 
     def build(self) -> Any:
+        """Build the verified baseline and always finish the requested family."""
+        document, manifest, verification = self._build_baseline()
+        if self.integrated_full_plan is not None:
+            if verification.get("valid") is not True or verification.get(
+                "verificationSkipped", False
+            ):
+                raise ValueError("INTEGRATED_BASELINE_INVALID")
+            from core.malware_analysis.reporting.integrated_renderer import finish_integrated_full
+
+            manifest, verification = finish_integrated_full(
+                document,
+                self.integrated_full_plan,
+                self._integrated_full_captures,
+                manifest,
+            )
+        if self.integrated_exact_plan is not None:
+            from core.malware_analysis.reporting.integrated_renderer_v2 import (
+                finish_integrated_exact,
+            )
+
+            manifest, verification = finish_integrated_exact(
+                document, self.integrated_exact_plan, self._integrated_exact_captures, manifest
+            )
+        document._reporter_manifest = manifest
+        document._reporter_integrity = verification
+        return document
+
+    def _build_baseline(self) -> tuple[Any, dict[str, Any], dict[str, Any]]:
         """Tạo document python-docx theo report_type."""
-        # A reusable builder never carries XML captures from a previous build.
+        # A reusable builder never carries XML captures from a previous build,
+        # including an operation rejected before template construction.
+        self._integrated_exact_state = None
+        self._integrated_exact_captures = None
         self._integrated_full_state = None
         self._integrated_full_captures = None
+        _validate_integrated_plan_options(
+            self.report_type, self.integrated_full_plan, self.integrated_exact_plan
+        )
         if self.integrated_full_plan is not None:
             # Optional enterprise code is loaded only for an explicit inert plan.
             # Reconstruct all pins before opening or preparing any DOCX template.
@@ -295,11 +351,46 @@ class ReportBuilder:
                 "group_ends": {},
                 "ioc_end": None,
             }
-        document, using_template, _template_mode, _resolved_template = _create_base_document(
-            self.template_path,
-            report_type=self.report_type,
-            metrics=self.metrics,
-        )
+        if self.integrated_exact_plan is not None:
+            from core.malware_analysis.reporting.integrated_renderer_v2 import (
+                validate_integrated_exact_plan,
+            )
+
+            self._integrated_exact_state = validate_integrated_exact_plan(
+                self.integrated_exact_plan,
+                self.data,
+                template_path=self.template_path,
+                report_type=self.report_type,
+                title=self.title,
+                organization=self.organization,
+                assessment_date=self.assessment_date,
+            )
+            self._integrated_exact_captures = {
+                "asset_placeholders": {},
+                "group_ends": {},
+                "ioc_end": None,
+            }
+        if self.integrated_exact_plan is not None:
+            # The caller path was checked, but it may change after that check.
+            # Materialize only the immutable plan bytes for actual construction.
+            import tempfile
+
+            with tempfile.TemporaryDirectory(prefix="integrated-exact-template-") as directory:
+                pinned_template = Path(directory) / "pinned.docx"
+                pinned_template.write_bytes(self._integrated_exact_state["template_bytes"])
+                document, using_template, _template_mode, _resolved_template = (
+                    _create_base_document(
+                        pinned_template,
+                        report_type=self.report_type,
+                        metrics=self.metrics,
+                    )
+                )
+        else:
+            document, using_template, _template_mode, _resolved_template = _create_base_document(
+                self.template_path,
+                report_type=self.report_type,
+                metrics=self.metrics,
+            )
         with _performance_phase(self.metrics, "documentConfigure"):
             _configure_document(document, using_template=using_template)
 
@@ -355,22 +446,11 @@ class ReportBuilder:
             manifest = build_report_manifest(data, self.report_type.value)
         with _performance_phase(self.metrics, "integrityVerify"):
             verification = verify_report_document(document, manifest)
-        if self.integrated_full_plan is not None:
-            if verification.get("valid") is not True or verification.get(
-                "verificationSkipped", False
-            ):
-                raise ValueError("INTEGRATED_BASELINE_INVALID")
-            from core.malware_analysis.reporting.integrated_renderer import finish_integrated_full
-
-            manifest, verification = finish_integrated_full(
-                document,
-                self.integrated_full_plan,
-                self._integrated_full_captures,
-                manifest,
-            )
-        document._reporter_manifest = manifest
-        document._reporter_integrity = verification
-        return document
+        if self.integrated_exact_plan is not None and (
+            verification.get("valid") is not True or verification.get("verificationSkipped", False)
+        ):
+            raise ValueError("INTEGRATED_BASELINE_INVALID")
+        return document, manifest, verification
 
     def _filter_data(self) -> dict[str, Any]:
         """Lọc dữ liệu theo report_type."""
@@ -398,16 +478,24 @@ class ReportBuilder:
             include_servers=include_servers,
             include_clients=include_clients,
         )
+        integrated_captures = (
+            self._integrated_exact_captures
+            if self.integrated_exact_plan is not None
+            else self._integrated_full_captures
+        )
+        integrated_state = (
+            self._integrated_exact_state
+            if self.integrated_exact_plan is not None
+            else self._integrated_full_state
+        )
         _add_investigation_section(
             document,
             data,
             include_servers=include_servers,
             include_clients=include_clients,
-            integrated_captures=self._integrated_full_captures,
+            integrated_captures=integrated_captures,
             asset_ids_by_kind=(
-                self._integrated_full_state["asset_ids_by_kind"]
-                if self._integrated_full_state is not None
-                else None
+                integrated_state["asset_ids_by_kind"] if integrated_state is not None else None
             ),
         )
         _add_remediation_section(
@@ -421,7 +509,7 @@ class ReportBuilder:
             data,
             include_servers=include_servers,
             include_clients=include_clients,
-            integrated_captures=self._integrated_full_captures,
+            integrated_captures=integrated_captures,
         )
         _add_recommendations_section(
             document,
@@ -650,7 +738,9 @@ def generate_report(
     check_cancelled: Any | None = None,
     on_build_progress: Any | None = None,
     integrated_full_plan: Any | None = None,
+    integrated_exact_plan: Any | None = None,
 ) -> Any:
+    _validate_integrated_plan_options(report_type, integrated_full_plan, integrated_exact_plan)
     if integrated_full_plan is not None and report_type not in (ReportType.FULL, "full"):
         raise ValueError("INTEGRATED_FULL_REPORT_TYPE_REQUIRED")
     if isinstance(report_type, str):
@@ -670,8 +760,39 @@ def generate_report(
         check_cancelled=check_cancelled,
         on_build_progress=on_build_progress,
         integrated_full_plan=integrated_full_plan,
+        integrated_exact_plan=integrated_exact_plan,
     )
     return builder.build()
+
+
+def _generate_integrated_exact_baseline(plan):
+    """Private verified baseline/captures for reconstruction, never a final candidate."""
+    import tempfile
+
+    from core.malware_analysis.reporting.integrated_renderer_v2 import (
+        reconstruct_integrated_exact_plan,
+    )
+
+    inputs = reconstruct_integrated_exact_plan(plan)
+    display = inputs["content"].display
+    with tempfile.TemporaryDirectory(prefix="integrated-exact-baseline-") as directory:
+        template = Path(directory) / "pinned.docx"
+        template.write_bytes(inputs["template_bytes"])
+        builder = ReportBuilder(
+            inputs["data"],
+            title=display.title,
+            organization=display.organization,
+            assessment_date=display.assessment_date,
+            template_path=template,
+            report_type=ReportType(inputs["report_type"]),
+            integrated_exact_plan=plan,
+        )
+        document, manifest, verification = builder._build_baseline()
+    if verification.get("valid") is not True or verification.get("verificationSkipped", False):
+        raise ValueError("INTEGRATED_BASELINE_INVALID")
+    document._reporter_manifest = manifest
+    document._reporter_integrity = verification
+    return document, builder._integrated_exact_captures
 
 
 def save_report(document: Any, output_path: str | Path) -> Path:
