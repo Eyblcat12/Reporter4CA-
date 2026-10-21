@@ -210,8 +210,12 @@ DETAIL_CHECKLIST_ITEMS = [
     "Kiểm tra các access log, web application log nhằm xác định các request bất thường",
 ]
 
+# Stock recommendations are proposed actions, never a record of completed work.
+# No caller flag or malware finding establishes reviewed case-action authority.
+# Explicit supplied remediation records keep their existing rendering path.
+FACTUAL_RECOMMENDATIONS_POLICY_VERSION = "recommendations-proposed-actions-v2"
 DEFAULT_RECOMMENDATIONS = [
-    "Đã hoàn thành thực hiện gỡ bỏ mã độc trên các máy chủ.",
+    "Nếu xác nhận có mã độc trên các máy chủ, thực hiện gỡ bỏ theo phương án xử lý được phê duyệt.",
     "Thực hiện thêm IoCs trên nền tảng giám sát để rà quét diện rộng.",
     "Kiểm tra các khóa truy cập, tài khoản đặc quyền và các artifact nhạy cảm đang được sử dụng hợp lệ hay không. Thực hiện backup hoặc mã hóa tệp khi cần thiết.",
     "Thường xuyên rà soát hệ thống định kỳ 6 tháng/lần để đảm bảo an toàn.",
