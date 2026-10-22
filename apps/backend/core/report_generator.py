@@ -26,7 +26,14 @@ from core.prepared_template import (
     PreparedTemplateError,
 )
 from core.report_integrity import build_report_manifest, verify_report_document
-from core.report_presentation import TableSpec
+from core.report_presentation import (
+    CaptureSpec,
+    ParagraphSpec,
+    PresentationOperation,
+    ReportPresentation,
+    SymbolicAnchor,
+    TableSpec,
+)
 from core.rule_engine import (
     assessment_text,
     evaluate_payload,
@@ -469,20 +476,6 @@ class ReportBuilder:
     def _build_standard_report(self, document: Any, data: dict[str, Any]) -> None:
         """Báo cáo đầy đủ hoặc chỉ server/client."""
         include_servers, include_clients = self._scope()
-        _add_overview_section(
-            document,
-            data,
-            organization=self.organization,
-            assessment_date=self.assessment_date,
-            include_servers=include_servers,
-            include_clients=include_clients,
-        )
-        _add_results_section(
-            document,
-            data,
-            include_servers=include_servers,
-            include_clients=include_clients,
-        )
         integrated_captures = (
             self._integrated_exact_captures
             if self.integrated_exact_plan is not None
@@ -493,34 +486,19 @@ class ReportBuilder:
             if self.integrated_exact_plan is not None
             else self._integrated_full_state
         )
-        _add_investigation_section(
-            document,
+        operations = _plan_standard_report(
             data,
+            organization=self.organization,
+            assessment_date=self.assessment_date,
             include_servers=include_servers,
             include_clients=include_clients,
-            integrated_captures=integrated_captures,
+            check_cancelled=self.check_cancelled,
+            capture_integrated=integrated_captures is not None,
             asset_ids_by_kind=(
                 integrated_state["asset_ids_by_kind"] if integrated_state is not None else None
             ),
         )
-        _add_remediation_section(
-            document,
-            data,
-            include_servers=include_servers,
-            include_clients=include_clients,
-        )
-        _add_ioc_section(
-            document,
-            data,
-            include_servers=include_servers,
-            include_clients=include_clients,
-            integrated_captures=integrated_captures,
-        )
-        _add_recommendations_section(
-            document,
-            include_servers=include_servers,
-            include_clients=include_clients,
-        )
+        _render_presentation(document, operations, captures=integrated_captures)
 
     def _build_summary_report(self, document: Any, data: dict[str, Any]) -> None:
         """Build the concise three-part management summary."""
@@ -1921,6 +1899,79 @@ def _add_technical_conclusion_section(document: Any, data: dict[str, Any]) -> No
     )
 
 
+def _render_presentation(
+    document: Any,
+    operations: tuple[PresentationOperation, ...],
+    *,
+    captures: Any | None = None,
+) -> Any:
+    last = None
+    for operation in operations:
+        if type(operation) is ParagraphSpec:
+            if operation.kind == "heading":
+                last = _add_heading(document, operation.text, level=operation.level)._p
+            elif operation.kind == "body":
+                last = _add_body_paragraph(document, operation.text)._p
+            elif operation.kind == "blank":
+                _add_blank_paragraph(document)
+                last = None
+            elif operation.kind == "list":
+                last = _add_list_paragraph(
+                    document, operation.text, num_id=operation.num_id, level=operation.level
+                )._p
+            else:
+                raise TypeError("UNKNOWN_PRESENTATION_PARAGRAPH")
+        elif type(operation) is TableSpec:
+            last = _render_table_spec(document, operation)._tbl
+        elif type(operation) is CaptureSpec:
+            anchor = operation.anchor
+            if type(anchor) is not SymbolicAnchor:
+                raise TypeError("UNKNOWN_PRESENTATION_ANCHOR")
+            if anchor.kind not in {"asset_placeholder", "group_end", "ioc_end"}:
+                raise TypeError("UNKNOWN_PRESENTATION_ANCHOR")
+            if captures is not None:
+                if anchor.kind == "asset_placeholder":
+                    captures["asset_placeholders"][(anchor.asset_kind, anchor.asset_id)] = last
+                elif anchor.kind == "group_end":
+                    captures["group_ends"][anchor.asset_kind] = last
+                else:
+                    captures["ioc_end"] = last
+        else:
+            raise TypeError("UNKNOWN_PRESENTATION_OPERATION")
+    return last
+
+
+def _plan_standard_report(
+    data: dict[str, Any],
+    *,
+    organization: str,
+    assessment_date: str | None,
+    include_servers: bool = True,
+    include_clients: bool = True,
+    capture_integrated: bool = False,
+    asset_ids_by_kind: Any | None = None,
+    check_cancelled: Any | None = None,
+) -> tuple[PresentationOperation, ...]:
+    """Shared standard dynamic body, excluding retained template/owned stories."""
+    presentation = ReportPresentation(check_cancelled=check_cancelled)
+    scope = dict(include_servers=include_servers, include_clients=include_clients)
+    _emit_overview_section(
+        presentation, data, organization=organization, assessment_date=assessment_date, **scope
+    )
+    _emit_results_section(presentation, data, **scope)
+    _emit_investigation_section(
+        presentation,
+        data,
+        capture_integrated=capture_integrated,
+        asset_ids_by_kind=asset_ids_by_kind,
+        **scope,
+    )
+    _emit_remediation_section(presentation, data, **scope)
+    _emit_ioc_section(presentation, data, capture_integrated=capture_integrated, **scope)
+    _emit_recommendations_section(presentation, **scope)
+    return presentation.finish()
+
+
 def _add_overview_section(
     document: Any,
     data: dict[str, Any],
@@ -1930,38 +1981,16 @@ def _add_overview_section(
     include_servers: bool = True,
     include_clients: bool = True,
 ) -> None:
-    org_label = _normalize_organization_name(organization)
-
-    _add_heading(document, "Tổng quan", level=1)
-    _add_heading(document, "Phạm vi và mục đích thực hiện", level=2)
-    _add_body_paragraph(
-        document, f"Thời gian thực hiện đánh giá: {_format_assessment_period(assessment_date)}."
+    presentation = ReportPresentation()
+    _emit_overview_section(
+        presentation,
+        data=data,
+        organization=organization,
+        assessment_date=assessment_date,
+        include_servers=include_servers,
+        include_clients=include_clients,
     )
-    if include_servers:
-        _add_body_paragraph(
-            document, f"Thực hiện đánh giá các máy chủ do phía {org_label} cung cấp:"
-        )
-        _add_inventory_table(document, data.get("servers", []), "Máy chủ")
-        _add_blank_paragraph(document)
-    if include_clients:
-        _add_body_paragraph(
-            document, f"Thực hiện đánh giá các máy trạm do phía {org_label} cung cấp:"
-        )
-        _add_inventory_table(document, data.get("clients", []), "Máy trạm")
-        _add_blank_paragraph(document)
-
-    _add_heading(document, "Phương pháp thực hiện", level=2)
-    _add_body_paragraph(document, "Checklist công việc thực hiện trong quá trình kiểm tra:")
-    for item, level in METHOD_CHECKLIST_ITEMS:
-        _add_list_paragraph(document, item, num_id=25, level=level)
-
-    _add_body_paragraph(document, "Công cụ sử dụng:")
-    for tool in TOOLS_USED:
-        _add_list_paragraph(document, tool, num_id=26)
-
-    _add_body_paragraph(document, "Các cách thức thực hiện:")
-    for approach in ASSESSMENT_APPROACHES:
-        _add_list_paragraph(document, approach, num_id=27)
+    _render_presentation(document, presentation.finish(), captures=None)
 
 
 def _add_results_section(
@@ -1971,44 +2000,11 @@ def _add_results_section(
     include_servers: bool = True,
     include_clients: bool = True,
 ) -> None:
-    servers = data.get("servers", [])
-    clients = data.get("clients", [])
-
-    _add_heading(document, "Kết quả", level=1)
-
-    if include_servers:
-        _add_heading(document, "Đánh giá chung đối với máy chủ", level=2)
-        _add_body_paragraph(document, "Kết quả được mô tả sơ lược trong bảng sau:")
-        _add_summary_table(document, servers, "Máy chủ")
-
-    if include_clients:
-        _add_heading(document, "Đánh giá chung với các máy trạm", level=2)
-        _add_body_paragraph(document, "Kết quả được mô tả sơ lược trong bảng sau:")
-        _add_summary_table(document, clients, "Máy trạm")
-
-    if include_servers:
-        _add_heading(document, "Chi tiết kết quả CA các máy chủ", level=2)
-        if not servers:
-            _add_body_paragraph(document, "Chưa có dữ liệu máy chủ để trình bày chi tiết.")
-        for asset in servers:
-            _add_heading(
-                document,
-                f"Kết quả thực hiện CA trên máy chủ {asset.get('hostname', DEFAULT_TEXT_VALUE)}",
-                level=3,
-            )
-            _add_detail_table(document, asset=asset)
-
-    if include_clients:
-        _add_heading(document, "Chi tiết kết quả CA các máy trạm", level=2)
-        if not clients:
-            _add_body_paragraph(document, "Chưa có dữ liệu máy trạm để trình bày chi tiết.")
-        for asset in clients:
-            _add_heading(
-                document,
-                f"Kết quả thực hiện CA trên máy trạm {asset.get('hostname', DEFAULT_TEXT_VALUE)}",
-                level=3,
-            )
-            _add_detail_table(document, asset=asset)
+    presentation = ReportPresentation()
+    _emit_results_section(
+        presentation, data=data, include_servers=include_servers, include_clients=include_clients
+    )
+    _render_presentation(document, presentation.finish(), captures=None)
 
 
 def _add_investigation_section(
@@ -2020,32 +2016,16 @@ def _add_investigation_section(
     integrated_captures: Any | None = None,
     asset_ids_by_kind: Any | None = None,
 ) -> None:
-    servers, clients = _report_assets(data)
-    _add_heading(document, "Phân tích điều tra", level=1)
-    if include_servers:
-        _add_heading(document, "Phân tích điều tra máy chủ", level=2)
-        end = _add_investigation_assets(
-            document,
-            servers,
-            "máy chủ",
-            integrated_captures=integrated_captures,
-            asset_kind="server",
-            asset_ids=(asset_ids_by_kind["server"] if asset_ids_by_kind is not None else None),
-        )
-        if integrated_captures is not None:
-            integrated_captures["group_ends"]["server"] = end
-    if include_clients:
-        _add_heading(document, "Phân tích điều tra máy trạm", level=2)
-        end = _add_investigation_assets(
-            document,
-            clients,
-            "máy trạm",
-            integrated_captures=integrated_captures,
-            asset_kind="client",
-            asset_ids=(asset_ids_by_kind["client"] if asset_ids_by_kind is not None else None),
-        )
-        if integrated_captures is not None:
-            integrated_captures["group_ends"]["client"] = end
+    presentation = ReportPresentation()
+    _emit_investigation_section(
+        presentation,
+        data=data,
+        include_servers=include_servers,
+        include_clients=include_clients,
+        capture_integrated=integrated_captures is not None,
+        asset_ids_by_kind=asset_ids_by_kind,
+    )
+    _render_presentation(document, presentation.finish(), captures=integrated_captures)
 
 
 def _add_investigation_assets(
@@ -2057,32 +2037,16 @@ def _add_investigation_assets(
     asset_kind: str | None = None,
     asset_ids: Any | None = None,
 ) -> Any:
-    # UUIDs come from the reconstructed inventory in validated loop order.
-    # Object identity only joins that original loop to its filtered subset;
-    # display names and post-render paragraph positions never select an asset.
-    uuid_by_object = (
-        {id(asset): asset_id for asset, asset_id in zip(assets, asset_ids, strict=True)}
-        if integrated_captures is not None
-        else None
+    presentation = ReportPresentation()
+    _emit_investigation_assets(
+        presentation,
+        assets=assets,
+        scope_label=scope_label,
+        capture_integrated=integrated_captures is not None,
+        asset_kind=asset_kind,
+        asset_ids=asset_ids,
     )
-    anomalous_assets = [asset for asset in assets if _has_confirmed_anomaly(asset)]
-    if not anomalous_assets:
-        paragraph = _add_body_paragraph(
-            document,
-            f"Không ghi nhận {scope_label} có dấu hiệu bất thường cần phân tích điều tra.",
-        )
-        return paragraph._p
-    end = None
-    for asset in anomalous_assets:
-        _add_heading(document, str(asset.get("hostname") or DEFAULT_TEXT_VALUE), level=3)
-        paragraph = _add_body_paragraph(
-            document,
-            "Nội dung phân tích điều tra do người thực hiện bổ sung.",
-        )
-        end = paragraph._p
-        if integrated_captures is not None:
-            integrated_captures["asset_placeholders"][(asset_kind, uuid_by_object[id(asset)])] = end
-    return end
+    return _render_presentation(document, presentation.finish(), captures=integrated_captures)
 
 
 def _add_remediation_section(
@@ -2092,14 +2056,11 @@ def _add_remediation_section(
     include_servers: bool = True,
     include_clients: bool = True,
 ) -> None:
-    servers, clients = _report_assets(data)
-    _add_heading(document, "Gỡ bỏ mã độc", level=1)
-    if include_servers:
-        _add_heading(document, "Gỡ bỏ mã độc trên máy chủ", level=2)
-        _add_malware_remediation_table(document, servers, "Máy chủ")
-    if include_clients:
-        _add_heading(document, "Gỡ bỏ mã độc trên máy trạm", level=2)
-        _add_malware_remediation_table(document, clients, "Máy trạm")
+    presentation = ReportPresentation()
+    _emit_remediation_section(
+        presentation, data=data, include_servers=include_servers, include_clients=include_clients
+    )
+    _render_presentation(document, presentation.finish(), captures=None)
 
 
 def _add_malware_remediation_table(
@@ -2107,10 +2068,223 @@ def _add_malware_remediation_table(
     assets: list[dict[str, Any]],
     asset_label: str,
 ) -> None:
+    presentation = ReportPresentation()
+    _emit_malware_remediation_table(presentation, assets=assets, asset_label=asset_label)
+    _render_presentation(document, presentation.finish(), captures=None)
+
+
+def _add_ioc_section(
+    document: Any,
+    data: dict[str, Any],
+    *,
+    include_servers: bool = True,
+    include_clients: bool = True,
+    integrated_captures: Any | None = None,
+) -> None:
+    presentation = ReportPresentation()
+    _emit_ioc_section(
+        presentation,
+        data=data,
+        include_servers=include_servers,
+        include_clients=include_clients,
+        capture_integrated=integrated_captures is not None,
+    )
+    _render_presentation(document, presentation.finish(), captures=integrated_captures)
+
+
+def _add_recommendations_section(
+    document: Any,
+    *,
+    include_servers: bool = True,
+    include_clients: bool = True,
+) -> None:
+    presentation = ReportPresentation()
+    _emit_recommendations_section(
+        presentation, include_servers=include_servers, include_clients=include_clients
+    )
+    _render_presentation(document, presentation.finish(), captures=None)
+
+
+def _emit_overview_section(
+    presentation: ReportPresentation,
+    data: dict[str, Any],
+    *,
+    organization: str,
+    assessment_date: str | None,
+    include_servers: bool = True,
+    include_clients: bool = True,
+) -> None:
+    org_label = _normalize_organization_name(organization)
+
+    presentation.heading("Tổng quan", level=1)
+    presentation.heading("Phạm vi và mục đích thực hiện", level=2)
+    presentation.body(
+        f"Thời gian thực hiện đánh giá: {_format_assessment_period(assessment_date)}."
+    )
+    if include_servers:
+        presentation.body(f"Thực hiện đánh giá các máy chủ do phía {org_label} cung cấp:")
+        presentation.table(_plan_inventory_table(data.get("servers", []), "Máy chủ"))
+        presentation.blank()
+    if include_clients:
+        presentation.body(f"Thực hiện đánh giá các máy trạm do phía {org_label} cung cấp:")
+        presentation.table(_plan_inventory_table(data.get("clients", []), "Máy trạm"))
+        presentation.blank()
+
+    presentation.heading("Phương pháp thực hiện", level=2)
+    presentation.body("Checklist công việc thực hiện trong quá trình kiểm tra:")
+    for item, level in METHOD_CHECKLIST_ITEMS:
+        presentation.list_item(item, num_id=25, level=level)
+
+    presentation.body("Công cụ sử dụng:")
+    for tool in TOOLS_USED:
+        presentation.list_item(tool, num_id=26)
+
+    presentation.body("Các cách thức thực hiện:")
+    for approach in ASSESSMENT_APPROACHES:
+        presentation.list_item(approach, num_id=27)
+
+
+def _emit_results_section(
+    presentation: ReportPresentation,
+    data: dict[str, Any],
+    *,
+    include_servers: bool = True,
+    include_clients: bool = True,
+) -> None:
+    servers = data.get("servers", [])
+    clients = data.get("clients", [])
+
+    presentation.heading("Kết quả", level=1)
+
+    if include_servers:
+        presentation.heading("Đánh giá chung đối với máy chủ", level=2)
+        presentation.body("Kết quả được mô tả sơ lược trong bảng sau:")
+        presentation.table(_plan_summary_table(servers, "Máy chủ"))
+
+    if include_clients:
+        presentation.heading("Đánh giá chung với các máy trạm", level=2)
+        presentation.body("Kết quả được mô tả sơ lược trong bảng sau:")
+        presentation.table(_plan_summary_table(clients, "Máy trạm"))
+
+    if include_servers:
+        presentation.heading("Chi tiết kết quả CA các máy chủ", level=2)
+        if not servers:
+            presentation.body("Chưa có dữ liệu máy chủ để trình bày chi tiết.")
+        for asset in servers:
+            presentation.heading(
+                f"Kết quả thực hiện CA trên máy chủ {asset.get('hostname', DEFAULT_TEXT_VALUE)}",
+                level=3,
+            )
+            presentation.table(_plan_detail_table(asset=asset))
+
+    if include_clients:
+        presentation.heading("Chi tiết kết quả CA các máy trạm", level=2)
+        if not clients:
+            presentation.body("Chưa có dữ liệu máy trạm để trình bày chi tiết.")
+        for asset in clients:
+            presentation.heading(
+                f"Kết quả thực hiện CA trên máy trạm {asset.get('hostname', DEFAULT_TEXT_VALUE)}",
+                level=3,
+            )
+            presentation.table(_plan_detail_table(asset=asset))
+
+
+def _emit_investigation_section(
+    presentation: ReportPresentation,
+    data: dict[str, Any],
+    *,
+    include_servers: bool = True,
+    include_clients: bool = True,
+    capture_integrated: bool = False,
+    asset_ids_by_kind: Any | None = None,
+) -> None:
+    servers, clients = _report_assets(data)
+    presentation.heading("Phân tích điều tra", level=1)
+    if include_servers:
+        presentation.heading("Phân tích điều tra máy chủ", level=2)
+        _emit_investigation_assets(
+            presentation,
+            servers,
+            "máy chủ",
+            capture_integrated=capture_integrated,
+            asset_kind="server",
+            asset_ids=(asset_ids_by_kind["server"] if asset_ids_by_kind is not None else None),
+        )
+        if capture_integrated:
+            presentation.capture(SymbolicAnchor("group_end", "server"))
+    if include_clients:
+        presentation.heading("Phân tích điều tra máy trạm", level=2)
+        _emit_investigation_assets(
+            presentation,
+            clients,
+            "máy trạm",
+            capture_integrated=capture_integrated,
+            asset_kind="client",
+            asset_ids=(asset_ids_by_kind["client"] if asset_ids_by_kind is not None else None),
+        )
+        if capture_integrated:
+            presentation.capture(SymbolicAnchor("group_end", "client"))
+
+
+def _emit_investigation_assets(
+    presentation: ReportPresentation,
+    assets: list[dict[str, Any]],
+    scope_label: str,
+    *,
+    capture_integrated: bool = False,
+    asset_kind: str | None = None,
+    asset_ids: Any | None = None,
+) -> None:
+    # UUIDs come from the reconstructed inventory in validated loop order.
+    # Object identity only joins that original loop to its filtered subset;
+    # display names and post-render paragraph positions never select an asset.
+    uuid_by_object = (
+        {id(asset): asset_id for asset, asset_id in zip(assets, asset_ids, strict=True)}
+        if capture_integrated
+        else None
+    )
+    anomalous_assets = [asset for asset in assets if _has_confirmed_anomaly(asset)]
+    if not anomalous_assets:
+        presentation.body(
+            f"Không ghi nhận {scope_label} có dấu hiệu bất thường cần phân tích điều tra.",
+        )
+        return
+    for asset in anomalous_assets:
+        presentation.heading(str(asset.get("hostname") or DEFAULT_TEXT_VALUE), level=3)
+        presentation.body(
+            "Nội dung phân tích điều tra do người thực hiện bổ sung.",
+        )
+        if capture_integrated:
+            presentation.capture(
+                SymbolicAnchor("asset_placeholder", asset_kind, uuid_by_object[id(asset)])
+            )
+
+
+def _emit_remediation_section(
+    presentation: ReportPresentation,
+    data: dict[str, Any],
+    *,
+    include_servers: bool = True,
+    include_clients: bool = True,
+) -> None:
+    servers, clients = _report_assets(data)
+    presentation.heading("Gỡ bỏ mã độc", level=1)
+    if include_servers:
+        presentation.heading("Gỡ bỏ mã độc trên máy chủ", level=2)
+        _emit_malware_remediation_table(presentation, servers, "Máy chủ")
+    if include_clients:
+        presentation.heading("Gỡ bỏ mã độc trên máy trạm", level=2)
+        _emit_malware_remediation_table(presentation, clients, "Máy trạm")
+
+
+def _emit_malware_remediation_table(
+    presentation: ReportPresentation,
+    assets: list[dict[str, Any]],
+    asset_label: str,
+) -> None:
     malware_assets = [asset for asset in assets if is_malware_remediation_candidate(asset)]
     if not malware_assets:
-        _add_body_paragraph(
-            document,
+        presentation.body(
             f"Không ghi nhận {asset_label.lower()} có mã độc cần thực hiện gỡ bỏ.",
         )
         return
@@ -2125,23 +2299,24 @@ def _add_malware_remediation_table(
         for index, asset in enumerate(malware_assets, start=1)
     ]
 
-    table = _create_table(
-        document,
-        ["STT", asset_label, "Địa chỉ IP", "Trạng thái"],
-        rows,
-        prototype_key="remediation_client",
-        column_widths_mm=[12, 50, 34, 64],
+    presentation.table(
+        TableSpec(
+            headers=("STT", asset_label, "Địa chỉ IP", "Trạng thái"),
+            rows=tuple(tuple(row) for row in rows),
+            prototype_key="remediation_client",
+            column_widths_mm=(12, 50, 34, 64),
+            center_all=True,
+        )
     )
-    _style_table(table, center_all=True)
 
 
-def _add_ioc_section(
-    document: Any,
+def _emit_ioc_section(
+    presentation: ReportPresentation,
     data: dict[str, Any],
     *,
     include_servers: bool = True,
     include_clients: bool = True,
-    integrated_captures: Any | None = None,
+    capture_integrated: bool = False,
 ) -> None:
     from core.threat_intelligence import collect_iocs
 
@@ -2155,33 +2330,34 @@ def _add_ioc_section(
         ]
         for index, item in enumerate(collect_iocs(data.get("metadata") or {}, assets), start=1)
     ]
-    _add_heading(document, "Indicators of compromise (IoCs)", level=1)
-    table = _create_table(
-        document,
-        ["STT", "Thông tin", "Chi tiết"],
-        rows or [["1", "", ""]],
-        prototype_key="ioc",
-        column_widths_mm=[14, 38, 108],
+    presentation.heading("Indicators of compromise (IoCs)", level=1)
+    presentation.table(
+        TableSpec(
+            headers=("STT", "Thông tin", "Chi tiết"),
+            rows=tuple(tuple(row) for row in (rows or [["1", "", ""]])),
+            prototype_key="ioc",
+            column_widths_mm=(14, 38, 108),
+            left_align_columns=frozenset({1, 2}),
+        )
     )
-    _style_table(table, left_align_columns={1, 2})
-    if integrated_captures is not None:
-        integrated_captures["ioc_end"] = table._tbl
+    if capture_integrated:
+        presentation.capture(SymbolicAnchor("ioc_end"))
 
 
-def _add_recommendations_section(
-    document: Any,
+def _emit_recommendations_section(
+    presentation: ReportPresentation,
     *,
     include_servers: bool = True,
     include_clients: bool = True,
 ) -> None:
-    _add_heading(document, "Khuyến nghị & khắc phục", level=1)
+    presentation.heading("Khuyến nghị & khắc phục", level=1)
     for item in DEFAULT_RECOMMENDATIONS:
         normalized = item.lower()
         if not include_servers and "máy chủ" in normalized:
             continue
         if not include_clients and "máy trạm" in normalized:
             continue
-        _add_list_paragraph(document, item, num_id=22)
+        presentation.list_item(item, num_id=22)
 
 
 # ---------------------------------------------------------------------------
@@ -2189,7 +2365,7 @@ def _add_recommendations_section(
 # ---------------------------------------------------------------------------
 
 
-def _render_table_spec(document: Any, spec: TableSpec) -> None:
+def _render_table_spec(document: Any, spec: TableSpec) -> Any:
     """Consume the same literal instruction record produced by pure factories."""
     table = _create_table(
         document,
@@ -2204,6 +2380,7 @@ def _render_table_spec(document: Any, spec: TableSpec) -> None:
         _style_table(table, center_all=True)
     else:
         _style_table(table, left_align_columns=set(spec.left_align_columns))
+    return table
 
 
 def _add_inventory_table(document: Any, assets: list[dict[str, Any]], asset_label: str) -> None:
