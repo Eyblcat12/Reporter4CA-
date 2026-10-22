@@ -48,6 +48,8 @@ MODULES = (
     "tests.test_malware_analysis_selected_payload_v2",
     "tests.test_malware_analysis_integrated_projection_v2",
     "tests.test_malware_analysis_integrated_preparation_v2",
+    "tests.test_malware_analysis_integrated_owned_presentation_v2",
+    "tests.test_malware_analysis_integrated_owned_presentation_v2_review",
     "tests.test_malware_analysis_integrated_generator_v2",
     "tests.test_malware_analysis_integrated_renderer_v2",
     "tests.test_malware_analysis_integrated_renderer_v2_review",
