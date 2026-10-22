@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "apps/backend")]
 MODULES = (
+    "tests.test_report_factual_recommendations_policy",
     "tests.test_malware_analysis_identity_optional_imports",
     "tests.test_malware_analysis_contracts",
     "tests.test_malware_analysis_policy",
@@ -44,6 +45,9 @@ MODULES = (
     "tests.test_malware_analysis_integrated_renderer_v2_review",
     "tests.test_malware_analysis_integrated_docx_profile_v2",
     "tests.test_malware_analysis_integrated_docx_profile_v2_review",
+    "tests.test_malware_analysis_integrated_owned_layout_v2",
+    "tests.test_malware_analysis_integrated_artifact_models_v2",
+    "tests.test_malware_analysis_integrated_artifact_models_v2_review",
     "tests.test_malware_analysis_integrated_actual_templates_v2",
     "tests.test_malware_analysis_integrated_binding_review",
     "tests.test_malware_analysis_integrated_admission",
