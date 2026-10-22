@@ -34,6 +34,8 @@ MODULES = (
     "tests.test_malware_analysis_integrated_binding_v2",
     "tests.test_malware_analysis_integrated_binding_v2_sql",
     "tests.test_malware_analysis_integrated_binding_v2_sql_review",
+    "tests.test_malware_analysis_integrated_artifact_v2_sql",
+    "tests.test_malware_analysis_integrated_artifact_v2_sql_review",
     "tests.test_malware_analysis_integrated_binding_v2_service",
     "tests.test_malware_analysis_integrated_binding_v2_service_review",
     "tests.test_malware_analysis_integrated_binding_v2_full_sources",
