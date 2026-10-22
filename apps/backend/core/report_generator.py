@@ -26,6 +26,7 @@ from core.prepared_template import (
     PreparedTemplateError,
 )
 from core.report_integrity import build_report_manifest, verify_report_document
+from core.report_presentation import TableSpec
 from core.rule_engine import (
     assessment_text,
     evaluate_payload,
@@ -2188,7 +2189,36 @@ def _add_recommendations_section(
 # ---------------------------------------------------------------------------
 
 
+def _render_table_spec(document: Any, spec: TableSpec) -> None:
+    """Consume the same literal instruction record produced by pure factories."""
+    table = _create_table(
+        document,
+        list(spec.headers),
+        [list(row) for row in spec.rows],
+        prototype_key=spec.prototype_key,
+        column_widths_mm=(
+            list(spec.column_widths_mm) if spec.column_widths_mm is not None else None
+        ),
+    )
+    if spec.center_all:
+        _style_table(table, center_all=True)
+    else:
+        _style_table(table, left_align_columns=set(spec.left_align_columns))
+
+
 def _add_inventory_table(document: Any, assets: list[dict[str, Any]], asset_label: str) -> None:
+    _render_table_spec(document, _plan_inventory_table(assets, asset_label))
+
+
+def _add_summary_table(document: Any, assets: list[dict[str, Any]], asset_label: str) -> None:
+    _render_table_spec(document, _plan_summary_table(assets, asset_label))
+
+
+def _add_detail_table(document: Any, asset: dict[str, Any] | None = None) -> None:
+    _render_table_spec(document, _plan_detail_table(asset))
+
+
+def _plan_inventory_table(assets: list[dict[str, Any]], asset_label: str) -> TableSpec:
     rows = []
     for index, asset in enumerate(assets, start=1):
         rows.append(
@@ -2203,17 +2233,16 @@ def _add_inventory_table(document: Any, assets: list[dict[str, Any]], asset_labe
     if not rows:
         rows = [["", "", "", ""]]
 
-    table = _create_table(
-        document,
-        ["STT", asset_label, "Địa chỉ truy cập", "Phiên bản hệ điều hành"],
-        rows,
+    return TableSpec(
+        headers=("STT", asset_label, "Địa chỉ truy cập", "Phiên bản hệ điều hành"),
+        rows=tuple(tuple(row) for row in rows),
         prototype_key="inventory_server" if asset_label == "Máy chủ" else "inventory_client",
-        column_widths_mm=[12, 52, 37, 59],
+        column_widths_mm=(12, 52, 37, 59),
+        center_all=True,
     )
-    _style_table(table, center_all=True)
 
 
-def _add_summary_table(document: Any, assets: list[dict[str, Any]], asset_label: str) -> None:
+def _plan_summary_table(assets: list[dict[str, Any]], asset_label: str) -> TableSpec:
     rows = []
     for index, asset in enumerate(assets, start=1):
         # The primary conclusion is deliberately standardized. Original result/notes
@@ -2224,17 +2253,16 @@ def _add_summary_table(document: Any, assets: list[dict[str, Any]], asset_label:
     if not rows:
         rows = [["", "", ""]]
 
-    table = _create_table(
-        document,
-        ["STT", asset_label, "Kết quả rà soát đánh giá"],
-        rows,
+    return TableSpec(
+        headers=("STT", asset_label, "Kết quả rà soát đánh giá"),
+        rows=tuple(tuple(row) for row in rows),
         prototype_key="summary_server" if asset_label == "Máy chủ" else "summary_client",
-        column_widths_mm=[12, 52, 96],
+        column_widths_mm=(12, 52, 96),
+        center_all=True,
     )
-    _style_table(table, center_all=True)
 
 
-def _add_detail_table(document: Any, asset: dict[str, Any] | None = None) -> None:
+def _plan_detail_table(asset: dict[str, Any] | None = None) -> TableSpec:
     # A review-only rule may appear in summary/findings, but must not turn every
     # detailed checklist row into a confirmed anomaly.
     is_anomalous = _has_confirmed_anomaly(asset) if asset else False
@@ -2247,14 +2275,13 @@ def _add_detail_table(document: Any, asset: dict[str, Any] | None = None) -> Non
             result_text = DEFAULT_RESULT_TEXT
         rows.append([str(index), item, result_text])
 
-    table = _create_table(
-        document,
-        ["STT", "Hạng mục rà soát", "Kết quả rà soát"],
-        rows,
+    return TableSpec(
+        headers=("STT", "Hạng mục rà soát", "Kết quả rà soát"),
+        rows=tuple(tuple(row) for row in rows),
         prototype_key="detail",
-        column_widths_mm=[12, 74, 74],
+        column_widths_mm=(12, 74, 74),
+        left_align_columns=frozenset({1, 2}),
     )
-    _style_table(table, left_align_columns={1, 2})
 
 
 def _is_anomalous_asset(asset: dict[str, Any] | None) -> bool:
