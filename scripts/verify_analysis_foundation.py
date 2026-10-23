@@ -24,6 +24,8 @@ MODULES = (
     "tests.test_report_template_facts",
     "tests.test_report_template_facts_review",
     "tests.test_report_static_story_mutation",
+    "tests.test_report_baseline_ledger",
+    "tests.test_report_baseline_ledger_review",
     "tests.test_report_static_story_mutation_review",
     "tests.test_rule_engine_pinned_pack",
     "tests.test_report_presentation_body_review",
