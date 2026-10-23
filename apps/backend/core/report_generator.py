@@ -34,6 +34,7 @@ from core.report_presentation import (
     SymbolicAnchor,
     TableSpec,
 )
+from core.report_text_mutation import footer_total_candidate, ordered_token_replace
 from core.rule_engine import (
     assessment_text,
     evaluate_payload,
@@ -1416,8 +1417,8 @@ def _replace_literal_footer_page_totals(document: Any) -> int:
                 preceding = ""
                 for run in paragraph.runs:
                     value = run.text
-                    if value.strip().isdigit() and preceding.rstrip().endswith("/"):
-                        cached_value = value.strip()
+                    cached_value = footer_total_candidate(value, preceding)
+                    if cached_value is not None:
                         for child in list(run._r):
                             if child.tag != qn("w:rPr"):
                                 run._r.remove(child)
@@ -1445,9 +1446,7 @@ def _replace_tokens_in_paragraph(paragraph: Any, token_map: dict[str, str]) -> b
         return False
 
     combined_text = "".join(run.text for run in paragraph.runs)
-    updated_text = combined_text
-    for token, value in token_map.items():
-        updated_text = updated_text.replace(token, value)
+    updated_text = ordered_token_replace(combined_text, token_map.items())
 
     if updated_text == combined_text:
         return False

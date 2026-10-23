@@ -179,6 +179,28 @@ def evaluate_payload(
 ) -> dict[str, Any]:
     result = deepcopy(payload)
     pack = load_rule_pack()
+    return _evaluate_copied_payload(result, pack, disabled_rule_ids=disabled_rule_ids)
+
+
+def evaluate_payload_with_pack(
+    payload: dict[str, Any],
+    *,
+    rule_pack: dict[str, Any],
+    disabled_rule_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Evaluate a captured configured pack without filesystem access.
+
+    This seam does not validate, approve or freeze a rule pack. Callers must
+    capture and validate its configured source separately; an explicit pack is
+    not an authorization capability. Copies isolate output from caller data.
+    """
+    result = deepcopy(payload)
+    pack = deepcopy(rule_pack)
+    return _evaluate_copied_payload(result, pack, disabled_rule_ids=disabled_rule_ids)
+
+
+def _evaluate_copied_payload(result, pack, *, disabled_rule_ids):
+    """Single evaluation implementation over privately owned input values."""
     metadata = result.get("metadata", {}) if isinstance(result.get("metadata"), dict) else {}
     rule_settings = (
         metadata.get("ruleSettings", {}) if isinstance(metadata.get("ruleSettings"), dict) else {}
