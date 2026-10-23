@@ -19,10 +19,6 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from docx.oxml import OxmlElement, parse_xml
-from docx.oxml.ns import qn
-from lxml import etree
-
 BLUEPRINT_SCHEMA_VERSION = 1
 OFFICE_RELATIONSHIP_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
@@ -86,6 +82,7 @@ class TableBlueprint:
 
     def to_table_element(self) -> Any:
         """Return a fresh ``w:tbl`` containing only retained blueprint parts."""
+        from docx.oxml import OxmlElement, parse_xml
 
         table = OxmlElement("w:tbl")
         for fragment in (
@@ -100,6 +97,8 @@ class TableBlueprint:
 
 
 def _table_element(table: Any) -> Any:
+    from docx.oxml.ns import qn
+
     element = getattr(table, "_tbl", table)
     if getattr(element, "tag", None) != qn("w:tbl"):
         raise TypeError("Expected a python-docx Table or w:tbl element.")
@@ -107,6 +106,8 @@ def _table_element(table: Any) -> Any:
 
 
 def _canonical_xml(element: Any | None) -> bytes:
+    from lxml import etree
+
     if element is None:
         return b""
     normalized = deepcopy(element)
@@ -119,6 +120,8 @@ def _canonical_xml(element: Any | None) -> bytes:
 
 
 def _serialize(element: Any | None) -> bytes:
+    from lxml import etree
+
     if element is None:
         return b""
     return etree.tostring(element, encoding="UTF-8", xml_declaration=False)
@@ -129,11 +132,14 @@ def _node_count(element: Any) -> int:
 
 
 def _run_style_signature(run: Any) -> bytes:
+    from docx.oxml.ns import qn
+
     return _canonical_xml(run.find(qn("w:rPr")))
 
 
 def _row_style_signature(row: Any) -> str:
     """Hash row/cell/paragraph/run formatting while ignoring sample text."""
+    from docx.oxml.ns import qn
 
     cells: list[dict[str, Any]] = []
     for cell in row.findall(qn("w:tc")):
@@ -170,6 +176,8 @@ def _row_style_signature(row: Any) -> str:
 
 
 def _has_relationship_attribute(element: Any) -> bool:
+    from lxml import etree
+
     for node in element.iter():
         for attribute_name in node.attrib:
             if etree.QName(attribute_name).namespace == OFFICE_RELATIONSHIP_NS:
@@ -188,6 +196,7 @@ def _classify_table_and_row_structure(
     reasons: list[str],
 ) -> None:
     """Validate the direct OOXML shape the compact writer understands."""
+    from docx.oxml.ns import qn
 
     allowed_table_children = {qn("w:tblPr"), qn("w:tblGrid"), qn("w:tr")}
     if any(child.tag not in allowed_table_children for child in element):
@@ -233,6 +242,7 @@ def _classify_table_and_row_structure(
 
 def _has_unsupported_cell_content(cell: Any) -> bool:
     """Reject content-layer XML the future simple writer does not model."""
+    from docx.oxml.ns import qn
 
     allowed_cell_children = {qn("w:tcPr"), qn("w:p")}
     allowed_paragraph_children = {
@@ -272,6 +282,7 @@ def classify_table_for_fast_path(table: Any) -> FastPathClassification:
     The classifier intentionally prefers false negatives over format loss.  A
     later integration can use ``classification.path`` without interpreting XML.
     """
+    from docx.oxml.ns import qn
 
     element = _table_element(table)
     reasons: list[str] = []
@@ -337,6 +348,8 @@ def compile_table_blueprint(
     Distinct sample text does not create a new variant.  A variant is retained
     only when row, cell, paragraph or run formatting genuinely differs.
     """
+    from docx.oxml import OxmlElement, parse_xml
+    from docx.oxml.ns import qn
 
     if max_data_variants < 1:
         raise ValueError("max_data_variants must be at least 1")
