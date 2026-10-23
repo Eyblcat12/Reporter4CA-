@@ -1910,9 +1910,10 @@ def _render_presentation(
     operations: tuple[PresentationOperation, ...],
     *,
     captures: Any | None = None,
+    operation_nodes: dict[int, Any] | None = None,
 ) -> Any:
     last = None
-    for operation in operations:
+    for operation_index, operation in enumerate(operations):
         if type(operation) is ParagraphSpec:
             if operation.kind == "heading":
                 last = _add_heading(document, operation.text, level=operation.level)._p
@@ -1944,6 +1945,12 @@ def _render_presentation(
                     captures["ioc_end"] = last
         else:
             raise TypeError("UNKNOWN_PRESENTATION_OPERATION")
+        if operation_nodes is not None and type(operation) is not CaptureSpec:
+            operation_nodes[operation_index] = (
+                document.paragraphs[-1]._p
+                if type(operation) is ParagraphSpec and operation.kind == "blank"
+                else last
+            )
     return last
 
 

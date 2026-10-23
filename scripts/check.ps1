@@ -253,6 +253,7 @@ if (-not $SkipBackend) {
         "tests.test_report_static_story_mutation"
         "tests.test_report_baseline_ledger"
         "tests.test_malware_analysis_integrated_complete_presentation_v2"
+        "tests.test_malware_analysis_integrated_complete_renderer_v2"
         "tests.test_report_baseline_ledger_review"
         "tests.test_report_static_story_mutation_review"
         "tests.test_malware_analysis_integrated_owned_presentation_v2.IntegratedOwnedPresentationParityTests"
