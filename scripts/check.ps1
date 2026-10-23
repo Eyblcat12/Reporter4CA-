@@ -174,6 +174,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_lossless_independent.LosslessIndependentTests"
         "tests.test_rule_engine"
         "tests.test_rule_engine_pinned_pack"
+        "tests.test_report_display_values"
         "tests.test_runtime_lifecycle"
         "tests.test_scheduled_backup"
         "tests.test_system_health"

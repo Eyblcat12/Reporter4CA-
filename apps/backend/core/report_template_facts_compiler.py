@@ -337,6 +337,7 @@ def _implementation_parts():
         "report_template_facts.py",
         "report_template_facts_compiler.py",
         "report_text_mutation.py",
+        "report_display_values.py",
     )
     return _digests({"core/" + name: (root / name).read_bytes() for name in names})
 

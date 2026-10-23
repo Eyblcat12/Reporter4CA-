@@ -6,7 +6,7 @@ import time
 from contextlib import nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date
 from enum import Enum
 from functools import lru_cache
 from io import BytesIO
@@ -25,6 +25,7 @@ from core.prepared_template import (
     PreparedTemplateCache,
     PreparedTemplateError,
 )
+from core.report_display_values import format_assessment_period, ordered_template_tokens
 from core.report_integrity import build_report_manifest, verify_report_document
 from core.report_presentation import (
     CaptureSpec,
@@ -1348,12 +1349,18 @@ def _replace_template_tokens(
     organization: str,
     assessment_date: str | None,
 ) -> bool:
-    token_map = {
-        "{{TITLE}}": title,
-        "{{ORGANIZATION}}": organization,
-        "{{ASSESSMENT_DATE}}": assessment_date or str(date.today()),
-        "{{ASSESSMENT_PERIOD}}": _format_assessment_period(assessment_date),
-    }
+    # Preserve the legacy two independent clock reads when the date is absent.
+    today = date.today() if not assessment_date else date(2000, 1, 1)
+    period_today = date.today() if not assessment_date else today
+    token_map = dict(
+        ordered_template_tokens(
+            title=title,
+            organization=organization,
+            assessment_date=assessment_date,
+            today=today,
+            period_today=period_today,
+        )
+    )
 
     replaced_any = False
     for paragraph in _iter_document_paragraphs(document):
@@ -1945,6 +1952,7 @@ def _plan_standard_report(
     *,
     organization: str,
     assessment_date: str | None,
+    resolved_period: str | None = None,
     include_servers: bool = True,
     include_clients: bool = True,
     capture_integrated: bool = False,
@@ -1955,7 +1963,12 @@ def _plan_standard_report(
     presentation = ReportPresentation(check_cancelled=check_cancelled)
     scope = dict(include_servers=include_servers, include_clients=include_clients)
     _emit_overview_section(
-        presentation, data, organization=organization, assessment_date=assessment_date, **scope
+        presentation,
+        data,
+        organization=organization,
+        assessment_date=assessment_date,
+        resolved_period=resolved_period,
+        **scope,
     )
     _emit_results_section(presentation, data, **scope)
     _emit_investigation_section(
@@ -2110,6 +2123,7 @@ def _emit_overview_section(
     *,
     organization: str,
     assessment_date: str | None,
+    resolved_period: str | None = None,
     include_servers: bool = True,
     include_clients: bool = True,
 ) -> None:
@@ -2118,7 +2132,7 @@ def _emit_overview_section(
     presentation.heading("Tổng quan", level=1)
     presentation.heading("Phạm vi và mục đích thực hiện", level=2)
     presentation.body(
-        f"Thời gian thực hiện đánh giá: {_format_assessment_period(assessment_date)}."
+        f"Thời gian thực hiện đánh giá: {resolved_period if resolved_period is not None else _format_assessment_period(assessment_date)}."
     )
     if include_servers:
         presentation.body(f"Thực hiện đánh giá các máy chủ do phía {org_label} cung cấp:")
@@ -3395,16 +3409,6 @@ def _metadata_text(value: Any, fallback: str) -> str:
 
 
 def _format_assessment_period(assessment_date: str | None) -> str:
-    if not assessment_date:
-        target = date.today()
-        return f"Tháng {target.month:02d}/{target.year}"
-
-    normalized = assessment_date.strip()
-    for pattern in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"):
-        try:
-            parsed = datetime.strptime(normalized, pattern)
-            return f"Tháng {parsed.month:02d}/{parsed.year}"
-        except ValueError:
-            continue
-
-    return normalized
+    return format_assessment_period(
+        assessment_date, today=date.today() if not assessment_date else date(2000, 1, 1)
+    )

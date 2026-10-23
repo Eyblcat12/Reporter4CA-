@@ -334,6 +334,7 @@ def _validate(facts):
             "report_template_facts.py",
             "report_template_facts_compiler.py",
             "report_text_mutation.py",
+            "report_display_values.py",
         )
     }
     if {part.name for part in facts.implementation_parts} != expected_implementation:

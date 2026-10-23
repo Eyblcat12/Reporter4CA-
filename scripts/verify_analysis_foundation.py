@@ -28,6 +28,7 @@ MODULES = (
     "tests.test_report_baseline_ledger_review",
     "tests.test_report_static_story_mutation_review",
     "tests.test_rule_engine_pinned_pack",
+    "tests.test_report_display_values",
     "tests.test_report_presentation_body_review",
     "tests.test_report_presentation_tables_review",
     "tests.test_malware_analysis_identity_optional_imports",
