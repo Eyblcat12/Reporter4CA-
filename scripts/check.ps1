@@ -255,6 +255,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_integrated_complete_presentation_v2"
         "tests.test_malware_analysis_integrated_complete_renderer_v2"
         "tests.test_malware_analysis_integrated_complete_verifier_v2"
+        "tests.test_malware_analysis_integrated_render_context"
+        "tests.test_malware_analysis_render_context_sql"
         "tests.test_report_installed_template_facts"
         "tests.test_report_baseline_ledger_review"
         "tests.test_report_static_story_mutation_review"
