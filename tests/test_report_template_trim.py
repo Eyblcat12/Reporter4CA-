@@ -5,6 +5,7 @@ import io
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "apps/backend"))
@@ -86,3 +87,73 @@ class TemplateTrimTests(unittest.TestCase):
                 self.assertEqual(
                     etree.tostring(actual._element.body), etree.tostring(original._element.body)
                 )
+
+    def test_header_scan_preserves_actual_prototype_xml_without_rows_cache(self):
+        def previous(document, headers):
+            for table in document.tables:
+                if (
+                    table.rows
+                    and tuple(cell.text.strip() for cell in table.rows[0].cells) == headers
+                ):
+                    return table
+            return None
+
+        for view, path in generator.bundled_template_sources(ROOT / "apps/backend/templates"):
+            if view.value not in {"full", "server_only", "client_only"}:
+                continue
+            source = path.read_bytes()
+            original = Document(io.BytesIO(source))
+            actual = Document(io.BytesIO(source))
+            with patch.object(generator, "_find_table_by_headers", side_effect=previous):
+                generator._capture_template_prototypes(original)
+            generator._capture_template_prototypes(actual)
+
+            def captured(document):
+                return {
+                    key: etree.tostring(value)
+                    for key, value in document._codex_table_prototypes.items()
+                }
+
+            with self.subTest(view=view.value):
+                self.assertEqual(captured(original), captured(actual))
+                self.assertEqual(etree.tostring(original.element), etree.tostring(actual.element))
+
+    def test_header_scan_matches_span_text_and_skips_empty_tables(self):
+        from docx.oxml import OxmlElement
+
+        document = Document()
+        document.add_table(rows=0, cols=2)
+        table = document.add_table(rows=2, cols=3)
+        table.cell(0, 0).merge(table.cell(0, 1)).text = "  Merged header  "
+        table.cell(0, 2).text = " Tail\nvalue "
+        expected = tuple(cell.text.strip() for cell in table.rows[0].cells)
+        actual = generator._find_table_by_headers(document, expected)
+        self.assertIs(actual._tbl, table._tbl)
+        self.assertNotIn("rows", actual.__dict__)
+        self.assertIsNone(generator._find_table_by_headers(document, ("absent",)))
+        # A first-row continuation is malformed; preserve the prior error rather
+        # than silently inventing header text or matching another table.
+        marker = OxmlElement("w:vMerge")
+        table._tbl.tr_lst[0].tc_lst[0].get_or_add_tcPr().append(marker)
+        with self.assertRaises(ValueError):
+            tuple(cell.text for cell in table.rows[0].cells)
+        with self.assertRaises(ValueError):
+            generator._find_table_by_headers(document, expected)
+
+    def test_header_scan_preserves_omitted_grid_positions(self):
+        from docx.oxml import OxmlElement
+
+        document = Document()
+        table = document.add_table(rows=1, cols=3)
+        table.cell(0, 1).text = " middle "
+        row = table._tbl.tr_lst[0]
+        row.remove(row.tc_lst[-1])
+        row.remove(row.tc_lst[0])
+        props = row.get_or_add_trPr()
+        for name in ("w:gridBefore", "w:gridAfter"):
+            marker = OxmlElement(name)
+            marker.set(qn("w:val"), "1")
+            props.append(marker)
+        expected = tuple(cell.text.strip() for cell in table.rows[0].cells)
+        self.assertEqual(expected, ("middle",))
+        self.assertIs(generator._find_table_by_headers(document, expected)._tbl, table._tbl)

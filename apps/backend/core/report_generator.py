@@ -1337,11 +1337,24 @@ def _capture_template_prototypes(document: Any) -> None:
 
 
 def _find_table_by_headers(document: Any, headers: tuple[str, ...]) -> Any | None:
+    from docx.table import _Cell
+
     for table in document.tables:
-        if not table.rows:
+        row = table._tbl.find(_docx_modules()["qn"]("w:tr"))
+        if row is None:
             continue
-        current_headers = tuple(cell.text.strip() for cell in table.rows[0].cells)
-        if current_headers == headers:
+        # Preserve first-row cell/grid-span text semantics without manufacturing
+        # cached Table/Rows or recursive Row.cells closure cycles. Those wrappers
+        # otherwise retain discarded template subtrees until cyclic GC runs and
+        # make lxml detach each large table during trimming.
+        current_headers = []
+        for tc in row.tc_lst:
+            source = tc
+            while source.vMerge == "continue":
+                source = source._tc_above
+            text = _Cell(source, table).text.strip()
+            current_headers.extend([text] * source.grid_span)
+        if tuple(current_headers) == headers:
             return table
     return None
 
