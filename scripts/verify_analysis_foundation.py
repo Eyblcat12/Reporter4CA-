@@ -29,6 +29,7 @@ MODULES = (
     "tests.test_malware_analysis_integrated_complete_renderer_v2",
     "tests.test_malware_analysis_integrated_complete_verifier_v2",
     "tests.test_malware_analysis_integrated_render_context",
+    "tests.test_malware_analysis_integrated_candidate_pair_store",
     "tests.test_malware_analysis_render_context_sql",
     "tests.test_report_installed_template_facts",
     "tests.test_report_baseline_ledger_review",
