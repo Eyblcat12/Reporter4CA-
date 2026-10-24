@@ -1156,8 +1156,12 @@ def _trim_template_body(document: Any) -> None:
     if first_heading_index is None:
         return
 
-    for child in children[first_heading_index:last_section_index]:
-        body.remove(child)
+    # Release the removed subtrees' Python wrappers before bulk deletion.
+    # Keeping all wrappers alive forces lxml to preserve/reconcile each detached
+    # subtree; large retained templates otherwise spend seconds doing this twice
+    # (writer and verifier). Surviving cover nodes and final sectPr retain identity.
+    del children
+    del body[first_heading_index:last_section_index]
 
 
 def _clear_cached_toc_result(document: Any) -> bool:
