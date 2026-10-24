@@ -261,6 +261,7 @@ if (-not $SkipBackend) {
         "tests.test_report_installed_template_facts"
         "tests.test_report_consumer_release"
         "tests.test_malware_analysis_integrated_exact_configuration"
+        "tests.test_malware_analysis_integrated_exact_admission"
         "tests.test_report_baseline_ledger_review"
         "tests.test_report_static_story_mutation_review"
         "tests.test_malware_analysis_integrated_owned_presentation_v2.IntegratedOwnedPresentationParityTests"
