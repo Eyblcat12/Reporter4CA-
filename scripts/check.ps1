@@ -66,6 +66,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_rights_constraints"
         "tests.test_malware_analysis_rights_constraints_review"
         "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimePureBoundaryTests"
+        "tests.test_malware_analysis_export_execution_binding"
         "tests.test_malware_analysis_context_edit_policy"
         "tests.test_malware_analysis_integrated_context.IntegratedContextCommandTests"
         "tests.test_malware_analysis_integrated_binding.IntegratedBindingCommandTests"
@@ -382,6 +383,7 @@ if (-not $SkipBackend) {
         )
         $EnterpriseTestModules += @(
             "tests.test_malware_analysis_report_owner_read_barrier"
+            "tests.test_malware_analysis_export_execution_observation"
             "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
             "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentFactoryTests"
             "tests.test_malware_analysis_report_owner_service"
