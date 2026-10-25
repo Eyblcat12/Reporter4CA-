@@ -350,6 +350,7 @@ if (-not $SkipBackend) {
         $BaselineTestModules += @(
             "tests.test_malware_analysis_report_owner_lock"
             "tests.test_malware_analysis_report_owner_lock_review"
+            "tests.test_malware_analysis_report_owner_history_exact"
             "tests.test_malware_analysis_report_owner_history"
             "tests.test_malware_analysis_report_owner_history_review"
             "tests.test_malware_analysis_owner_platform_windows"
