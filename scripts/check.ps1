@@ -330,6 +330,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_integrated_exact_export_admission"
         "tests.test_malware_analysis_integrated_exact_export_admission_review"
         "tests.test_malware_analysis_integrated_exact_export_access"
+        "tests.test_malware_analysis_export_session_mapping_sql"
+        "tests.test_malware_analysis_export_session_mapping_sql_review"
         "tests.test_malware_analysis_export_session_configuration_sql"
         "tests.test_malware_analysis_export_session_configuration_login"
         "tests.test_malware_analysis_export_session_configuration_completion"
