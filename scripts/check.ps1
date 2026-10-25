@@ -328,6 +328,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_native_ack_http"
         "tests.test_malware_analysis_native_ack_http_routes"
         "tests.test_malware_analysis_integrated_exact_export_admission"
+        "tests.test_malware_analysis_integrated_exact_export_admission_review"
         "tests.test_malware_analysis_integrated_exact_export_access"
         "tests.test_malware_analysis_integrated_exact_export_sql"
         "tests.test_malware_analysis_integrated_exact_export_sql_review"
