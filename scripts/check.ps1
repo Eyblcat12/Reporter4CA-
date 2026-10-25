@@ -376,6 +376,7 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_owner_fixture_installer_entry"
         )
         $EnterpriseTestModules += @(
+            "tests.test_malware_analysis_report_owner_read_barrier"
             "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
             "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentFactoryTests"
             "tests.test_malware_analysis_report_owner_service"
