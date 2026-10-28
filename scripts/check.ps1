@@ -97,6 +97,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_export_worker_service.WorkerServiceSchedulingTests"
         "tests.test_malware_analysis_report_owner_worker_configuration.OwnerServiceWorkerConfigurationTests"
         "tests.test_malware_analysis_report_owner_worker_configuration.OwnerServiceWorkerDeploymentBoundaryTests"
+        "tests.test_malware_analysis_owner_worker_deployment_plan.OwnerWorkerDeploymentPlanTests"
+        "tests.test_malware_analysis_owner_worker_deployment_plan_entry.OwnerWorkerDeploymentPlanEntryTests"
         "tests.test_malware_analysis_export_recovery.ExportRecoveryBoundaryTests"
         "tests.test_malware_analysis_context_edit_policy"
         "tests.test_malware_analysis_integrated_context.IntegratedContextCommandTests"
