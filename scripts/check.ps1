@@ -333,6 +333,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_integrated_exact_export_download_target"
         "tests.test_malware_analysis_integrated_exact_download_access_boundary"
         "tests.test_malware_analysis_integrated_exact_download_client_boundary"
+        "tests.test_malware_analysis_integrated_exact_download_http_boundary"
         "tests.test_malware_analysis_integrated_exact_download_access"
         "tests.test_malware_analysis_integrated_candidate_pair_store"
         "tests.test_malware_analysis_render_context_sql"
@@ -478,6 +479,7 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
             "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentFactoryTests"
             "tests.test_malware_analysis_owner_download_service_v3.OwnerDownloadChannelStartupBudgetPostgresTests"
+            "tests.test_malware_analysis_integrated_exact_download_http"
             "tests.test_malware_analysis_report_owner_service"
             "tests.test_malware_analysis_report_owner_service_review"
         )
