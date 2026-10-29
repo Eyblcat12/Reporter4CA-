@@ -80,6 +80,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_export_delivery.ExportDeliveryBoundaryTests"
         "tests.test_malware_analysis_export_attempt_store.ExportAttemptStoreBoundaryTests"
         "tests.test_malware_analysis_export_final_reader.ExportFinalReaderBoundaryTests"
+        "tests.test_malware_analysis_sql_wait_budget.SqlWaitBudgetPureTests"
         "tests.test_malware_analysis_export_origin_object.StrictOriginObjectTests"
         "tests.test_malware_analysis_export_adoption_transfer.ExportAdoptionTransferBoundaryTests"
         "tests.test_malware_analysis_export_attempt_transfer.ExportAttemptTransferBoundaryTests"
@@ -250,6 +251,7 @@ if (-not $SkipBackend) {
         "tests.test_workspace_backup"
     )
     $EnterpriseTestModules = @(
+        "tests.test_malware_analysis_sql_wait_budget.SqlWaitBudgetPostgresTests"
         "tests.test_malware_analysis_native_http_v2"
         "tests.test_malware_analysis_artifact_custody_v2_full_sources"
         "tests.test_malware_analysis_artifact_custody_v2.NativeArtifactCustodyV2SqlBoundaryTests"
