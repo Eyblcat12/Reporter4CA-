@@ -86,6 +86,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_export_copy_retention"
         "tests.test_malware_analysis_canonical_control_scan"
         "tests.test_malware_analysis_owner_exact_download_boundary"
+        "tests.test_malware_analysis_owner_download_channel_boundary"
+        "tests.test_malware_analysis_owner_download_service_v3.OwnerDownloadChannelV3ConfigurationTests"
         "tests.test_malware_analysis_owner_pipe_frames.OwnerPipeFramesPureBoundaryTests"
         "tests.test_malware_analysis_sql_wait_budget.SqlWaitBudgetPureTests"
         "tests.test_malware_analysis_export_origin_object.StrictOriginObjectTests"
@@ -474,6 +476,7 @@ if (-not $SkipBackend) {
             "tests.test_malware_analysis_export_recovery.ExportRecoveryPostgresTests"
             "tests.test_malware_analysis_report_owner_runtime.OwnerRuntimeLeaseProtocolTests"
             "tests.test_malware_analysis_report_owner_runtime_review.OwnerRuntimeIndependentFactoryTests"
+            "tests.test_malware_analysis_owner_download_service_v3.OwnerDownloadChannelStartupBudgetPostgresTests"
             "tests.test_malware_analysis_report_owner_service"
             "tests.test_malware_analysis_report_owner_service_review"
         )
