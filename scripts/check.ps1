@@ -332,6 +332,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_integrated_exact_export_history_http"
         "tests.test_malware_analysis_integrated_exact_export_download_target"
         "tests.test_malware_analysis_integrated_exact_download_access_boundary"
+        "tests.test_malware_analysis_integrated_exact_download_client_boundary"
         "tests.test_malware_analysis_integrated_exact_download_access"
         "tests.test_malware_analysis_integrated_candidate_pair_store"
         "tests.test_malware_analysis_render_context_sql"
