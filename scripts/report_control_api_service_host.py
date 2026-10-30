@@ -24,6 +24,11 @@ def _entry():
             return 1
         root = Path(__file__).resolve().parents[1]
         sys.path.insert(0, str(root / "apps/backend"))
+        from core.malware_analysis.reporting.service_render_profile import (
+            select_service_render_profile,
+        )
+
+        select_service_render_profile()
         from core.malware_analysis.http_boundary.api_service import main
 
         return main()
