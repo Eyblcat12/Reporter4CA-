@@ -18,3 +18,5 @@
 *.png binary
 *.jpg binary
 *.jpeg binary
+
+third_party/licenses/docxtpl-LGPL-2.1.txt text eol=lf
