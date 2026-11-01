@@ -60,6 +60,19 @@ def identity(info):
     )
 
 
+def directory_identity(info):
+    # Directory allocation sizes can vary between ordinary Windows queries.
+    # File identity still includes size; directory mtime/links/objects stay pinned.
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_mtime_ns,
+        info.st_nlink,
+        getattr(info, "st_file_attributes", 0),
+    )
+
+
 def no_streams(target):
     """Refuse NTFS named streams, including streams invisible to scandir."""
     if os.name != "nt":
@@ -326,7 +339,7 @@ def inventory(root, files):
                     actual.add(name)
                 else:
                     deny()
-        if identity(path(str(directory)).lstat()) != identity(before):
+        if directory_identity(path(str(directory)).lstat()) != directory_identity(before):
             deny()
     if actual != set(expected) or actual_directories != expected_directories:
         deny()
