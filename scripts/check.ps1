@@ -322,6 +322,7 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_case_creation_http.CaseCreationHTTPPostgresTests"
         "tests.test_malware_analysis_workspace_discovery"
         "tests.test_malware_analysis_workspace_discovery_http.WorkspaceDiscoveryHTTPPostgresTests"
+        "tests.test_malware_analysis_case_bootstrap_migration"
         "tests.test_malware_analysis_integrated_authoring_http.IntegratedAuthoringHTTPPostgresTests"
         "tests.test_malware_analysis_integrated_binding.IntegratedBindingPostgresTests"
         "tests.test_malware_analysis_integrated_binding_v2_sql.IntegratedBindingV2SqlPostgresTests"
