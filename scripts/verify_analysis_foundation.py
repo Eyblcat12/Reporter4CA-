@@ -255,6 +255,10 @@ MODULES = (
     "tests.test_malware_analysis_case_registry_sql.CaseRegistrySQLPostgresTests",
     "tests.test_malware_analysis_case_registry_host_sql.CaseRegistryHostSQLPostgresTests",
     "tests.test_malware_analysis_registry_host.RegistryHostProtocolTests",
+    "tests.test_malware_analysis_case_creation_models",
+    "tests.test_malware_analysis_bootstrap_context.BootstrapContextPostgresTests",
+    "tests.test_malware_analysis_case_bootstrap_graph_sql.CaseBootstrapGraphSQLTests",
+    "tests.test_malware_analysis_case_creation_service.CaseCreationServicePostgresTests",
     "tests.test_malware_analysis_integrated_authoring_http.IntegratedAuthoringHTTPPostgresTests",
 )
 
@@ -327,6 +331,9 @@ def main() -> int:
                 "custody",
                 "derived_retention",
                 "case_profile",
+                "bootstrap_context",
+                "case_bootstrap_graph_sql",
+                "case_creation_service",
                 "case_intake",
                 "case_registry",
                 "manual_evidence",
