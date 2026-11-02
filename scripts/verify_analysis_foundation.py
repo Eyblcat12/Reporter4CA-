@@ -259,6 +259,9 @@ MODULES = (
     "tests.test_malware_analysis_bootstrap_context.BootstrapContextPostgresTests",
     "tests.test_malware_analysis_case_bootstrap_graph_sql.CaseBootstrapGraphSQLTests",
     "tests.test_malware_analysis_case_creation_service.CaseCreationServicePostgresTests",
+    "tests.test_malware_analysis_case_creation_protocol",
+    "tests.test_malware_analysis_case_creation_boundary",
+    "tests.test_malware_analysis_case_creation_http.CaseCreationHTTPPostgresTests",
     "tests.test_malware_analysis_integrated_authoring_http.IntegratedAuthoringHTTPPostgresTests",
 )
 
@@ -334,6 +337,7 @@ def main() -> int:
                 "bootstrap_context",
                 "case_bootstrap_graph_sql",
                 "case_creation_service",
+                "case_creation_http",
                 "case_intake",
                 "case_registry",
                 "manual_evidence",
