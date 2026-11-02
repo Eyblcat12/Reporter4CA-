@@ -243,6 +243,19 @@ MODULES = (
     "tests.test_malware_analysis_offline_inspection_review",
     "tests.test_malware_analysis_review_http",
     "tests.test_malware_analysis_custody_revocation_http",
+    "tests.test_malware_analysis_manual_evidence_protocol",
+    "tests.test_malware_analysis_case_intake_protocol",
+    "tests.test_malware_analysis_case_intake.CaseIntakeContractTests",
+    "tests.test_malware_analysis_case_profile",
+    "tests.test_malware_analysis_case_profile_sql_validation.ProfileSqlValidationTests",
+    "tests.test_malware_analysis_case_profile_canonical.CanonicalProfilePostgresTests",
+    "tests.test_malware_analysis_manual_evidence_http.ManualEvidenceHTTPPostgresTests",
+    "tests.test_malware_analysis_case_intake_http.CaseIntakeHTTPPostgresTests",
+    "tests.test_malware_analysis_case_intake.CaseIntakePostgresTests",
+    "tests.test_malware_analysis_case_registry_sql.CaseRegistrySQLPostgresTests",
+    "tests.test_malware_analysis_case_registry_host_sql.CaseRegistryHostSQLPostgresTests",
+    "tests.test_malware_analysis_registry_host.RegistryHostProtocolTests",
+    "tests.test_malware_analysis_integrated_authoring_http.IntegratedAuthoringHTTPPostgresTests",
 )
 
 
@@ -313,6 +326,11 @@ def main() -> int:
                 "review",
                 "custody",
                 "derived_retention",
+                "case_profile",
+                "case_intake",
+                "case_registry",
+                "manual_evidence",
+                "integrated_authoring_http",
             )
         )
     ]
