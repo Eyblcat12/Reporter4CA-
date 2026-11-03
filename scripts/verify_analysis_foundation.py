@@ -267,6 +267,8 @@ MODULES = (
     "tests.test_malware_analysis_workspace_discovery_boundary",
     "tests.test_malware_analysis_workspace_discovery_http.WorkspaceDiscoveryHTTPPostgresTests",
     "tests.test_malware_analysis_case_bootstrap_migration",
+    "tests.test_malware_analysis_bootstrap_connections",
+    "tests.test_malware_analysis_api_service_workflow",
     "tests.test_malware_analysis_integrated_authoring_http.IntegratedAuthoringHTTPPostgresTests",
 )
 
