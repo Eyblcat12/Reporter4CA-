@@ -1,0 +1,307 @@
+"""Owned TLS fixture + actual Chromium workspace journey; no live IdP/service."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "apps/backend")]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ui-manifest", type=Path, required=True)
+    parser.add_argument("--ui-sha256", required=True)
+    parser.add_argument("--node", type=Path, required=True)
+    parser.add_argument("--dependency-root", type=Path, required=True)
+    parser.add_argument("--artifacts", type=Path, required=True)
+    args = parser.parse_args()
+    if (
+        os.environ.get("ANALYSIS_TEST_DB_ACK") != "fixture-only"
+        or os.environ.get("ANALYSIS_BOOTSTRAP_TLS_ACK") != "fixture-only"
+        or not os.environ.get("ANALYSIS_TEST_DSN")
+        or args.artifacts.exists()
+    ):
+        print("Explicit owned TLS fixture and fresh artifact directory required.", file=sys.stderr)
+        return 2
+    import uvicorn
+    from core.malware_analysis.http_boundary.app import create_app
+    from core.malware_analysis.http_boundary.config import HTTPBoundaryConfig
+    from core.malware_analysis.http_boundary.dependencies import (
+        CaseCreationHTTPDependencies,
+        WorkspaceDiscoveryHTTPDependencies,
+    )
+    from core.malware_analysis.http_boundary.workspace_ui import parse_workspace_ui
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    from tests import test_malware_analysis_bootstrap_connections_tls as fixture
+
+    raw = args.ui_manifest.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != args.ui_sha256:
+        print("UI manifest pin refused.", file=sys.stderr)
+        return 2
+    # Bind this local qualification to the exact current frontend compiler inputs.
+    observation_path = Path(str(args.ui_manifest.parent) + ".observation.json")
+    observation_raw = observation_path.read_bytes()
+    observation = json.loads(observation_raw)
+    from core.malware_analysis.reporting.paired_payload_builder import WORKSPACE_UI_SOURCE_FILES
+
+    expected_sources = {path.removeprefix("apps/frontend/") for path in WORKSPACE_UI_SOURCE_FILES}
+    if (
+        observation.get("manifest_sha256") != args.ui_sha256
+        or {row["path"] for row in observation["sources"]} != expected_sources
+        or any(
+            hashlib.sha256((ROOT / "apps/frontend" / row["path"]).read_bytes()).hexdigest()
+            != row["sha256"]
+            for row in observation["sources"]
+        )
+    ):
+        print("Current UI build observation refused.", file=sys.stderr)
+        return 2
+    pinned_paths = [
+        *(ROOT / "apps/backend/core/malware_analysis").rglob("*.py"),
+        *(ROOT / name for name in WORKSPACE_UI_SOURCE_FILES),
+        Path(__file__).resolve(),
+        ROOT / "apps/frontend/scripts/verify-workspace-browser.mjs",
+        ROOT / "tests/test_malware_analysis_bootstrap_connections_tls.py",
+    ]
+
+    def pins():
+        return {
+            path.relative_to(ROOT).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(set(pinned_paths))
+        }
+
+    before = pins()
+    args.artifacts.mkdir(parents=True)
+    fixture_type = fixture.InstalledBootstrapTLSPostgresTests
+    holder = None
+    cleanups = unittest.TestCase()
+    server = thread = listener = None
+    result = None
+    roles = ()
+    error = None
+    try:
+        fixture_type.setUpClass()
+        roles = fixture_type.role_names
+        holder = fixture_type()
+        holder.addCleanup = cleanups.addCleanup
+        holder.setUp()
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(128)
+        port = listener.getsockname()[1]
+        origin = f"https://reporter.example.invalid:{port}"
+        holder.config = holder.config.model_copy(update={"redirect_uri": origin + "/auth/callback"})
+        holder.browser.config = holder.config
+        boundary = HTTPBoundaryConfig(
+            public_origin=origin,
+            workspace_id=holder.workspace,
+            oidc=holder.config,
+            absolute_ttl_seconds=300,
+            idle_ttl_seconds=120,
+        )
+        ui = parse_workspace_ui(
+            raw,
+            workspace_id=holder.workspace,
+            read_asset=lambda relative, digest, maximum: (
+                args.ui_manifest.parent / relative
+            ).read_bytes(),
+        )
+        app = create_app(
+            config=boundary,
+            connection_provider=holder.host.provider,
+            identity_adapter_factory=holder.host.identity,
+            workspace_login_enabled=True,
+            workspace_ui=ui,
+            case_creation_dependencies=CaseCreationHTTPDependencies(holder.host.case_creator),
+            workspace_discovery_dependencies=WorkspaceDiscoveryHTTPDependencies(
+                holder.host.workspace_reader
+            ),
+        )
+        with tempfile.TemporaryDirectory(
+            prefix="workspace-local-tls-", dir=args.artifacts.parent
+        ) as temporary:
+            directory = Path(temporary)
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            now = datetime.now(timezone.utc)
+            name = x509.Name(
+                [x509.NameAttribute(NameOID.COMMON_NAME, "Owned workspace browser fixture")]
+            )
+            certificate = (
+                x509.CertificateBuilder()
+                .subject_name(name)
+                .issuer_name(name)
+                .public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - timedelta(minutes=1))
+                .not_valid_after(now + timedelta(hours=1))
+                .add_extension(
+                    x509.SubjectAlternativeName([x509.DNSName("reporter.example.invalid")]),
+                    critical=False,
+                )
+                .sign(key, hashes.SHA256())
+            )
+            cert, private = directory / "certificate.pem", directory / "private.pem"
+            cert.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+            private.write_bytes(
+                key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption(),
+                )
+            )
+            server = uvicorn.Server(
+                uvicorn.Config(
+                    app,
+                    host="127.0.0.1",
+                    port=port,
+                    ssl_certfile=str(cert),
+                    ssl_keyfile=str(private),
+                    log_config=None,
+                    access_log=False,
+                    proxy_headers=False,
+                    lifespan="off",
+                    ws="none",
+                )
+            )
+            thread = threading.Thread(
+                target=server.run, kwargs={"sockets": [listener]}, daemon=True
+            )
+            thread.start()
+            deadline = time.monotonic() + 20
+            while not server.started:
+                if not thread.is_alive() or time.monotonic() >= deadline:
+                    raise RuntimeError("Owned HTTPS listener startup failed")
+                time.sleep(0.05)
+            data = dict(
+                origin=origin,
+                authorization_endpoint=holder.config.authorization_endpoint,
+                dependency_root=str(args.dependency_root),
+                artifacts=str(args.artifacts),
+            )
+            input_path = args.artifacts / "browser-input.json"
+            input_path.write_text(json.dumps(data), encoding="utf-8")
+            permitted = {
+                "PATH",
+                "PATHEXT",
+                "SYSTEMROOT",
+                "WINDIR",
+                "COMSPEC",
+                "TEMP",
+                "TMP",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "USERPROFILE",
+                "HOMEDRIVE",
+                "HOMEPATH",
+                "PROGRAMFILES",
+                "PROGRAMFILES(X86)",
+                "COMMONPROGRAMFILES",
+                "PLAYWRIGHT_BROWSERS_PATH",
+            }
+            environment = {k: v for k, v in os.environ.items() if k.upper() in permitted}
+            with (
+                (args.artifacts / "browser.stdout.log").open("w", encoding="utf-8") as out,
+                (args.artifacts / "browser.stderr.log").open("w", encoding="utf-8") as err,
+            ):
+                child = subprocess.run(
+                    [
+                        str(args.node),
+                        str(ROOT / "apps/frontend/scripts/verify-workspace-browser.mjs"),
+                        str(input_path),
+                    ],
+                    env=environment,
+                    stdout=out,
+                    stderr=err,
+                    timeout=90,
+                )
+            if child.returncode:
+                raise RuntimeError(
+                    "Browser fixture journey failed; inspect bounded local diagnostics"
+                )
+            result = json.loads(
+                (args.artifacts / "browser-result.json").read_text(encoding="utf-8")
+            )
+            result.update(
+                actual_pg_tls=True,
+                analysis_case_count=holder.count("analysis_case"),
+                creation_origin_count=holder.count("case_creation_origin"),
+                ui_manifest_sha256=args.ui_sha256,
+                actual_windows_service=False,
+                external_idp=False,
+                synthetic_native_identity_adapters=True,
+                synthetic_local_https_certificate=True,
+                mvp_ready=False,
+            )
+            if result["analysis_case_count"] != 1 or result["creation_origin_count"] != 1:
+                raise RuntimeError("Exactly one committed case required")
+
+    except Exception as caught:
+        error = type(caught).__name__
+    finally:
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=10)
+            if thread.is_alive():
+                error = "ListenerDrainFailed"
+        if listener is not None:
+            listener.close()
+        if not cleanups.doCleanups():
+            error = "FixtureCleanupFailed"
+        fixture_type.doClassCleanups()
+        if fixture_type.tearDown_exceptions:
+            error = "FixtureClassCleanupFailed"
+    if error:
+        print(json.dumps({"passed": False, "error_type": error, "mvp_ready": False}))
+        return 1
+    import psycopg
+    from psycopg.conninfo import make_conninfo
+
+    with psycopg.connect(
+        make_conninfo(os.environ["ANALYSIS_TEST_DSN"], dbname="postgres")
+    ) as audit:
+        records = audit.execute(
+            "SELECT rolcanlogin,rolpassword IS NULL FROM pg_authid WHERE rolname=ANY(%s)",
+            (list(roles),),
+        ).fetchall()
+    unchanged = before == pins()
+    cleaned = len(records) == len(roles) and all(not active and empty for active, empty in records)
+    if not unchanged or not cleaned:
+        print(
+            json.dumps(
+                {"passed": False, "pins_unchanged": unchanged, "generated_logins_disabled": cleaned}
+            )
+        )
+        return 1
+    result.update(
+        source_pins=before,
+        pins_unchanged=True,
+        generated_logins_disabled=True,
+        ui_build_observation_sha256=hashlib.sha256(observation_raw).hexdigest(),
+    )
+    (args.artifacts / "qualification.json").write_text(
+        json.dumps(result, indent=2) + "\n", encoding="utf-8"
+    )
+    print(json.dumps({key: value for key, value in result.items() if key != "source_pins"}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
