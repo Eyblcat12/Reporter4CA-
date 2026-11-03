@@ -37,11 +37,18 @@ def source_pins() -> dict[str, str]:
 
 
 def main() -> int:
-    if sys.argv[1:] not in ([], ["--browser-login"]):
-        print("Usage: verify_bootstrap_tls.py [--browser-login]", file=sys.stderr)
+    if sys.argv[1:] not in ([], ["--browser-login"], ["--case-subjects"]):
+        print("Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects]", file=sys.stderr)
         return 2
     browser_login = sys.argv[1:] == ["--browser-login"]
-    selected_module = "tests.test_malware_analysis_browser_login_tls" if browser_login else MODULE
+    case_subjects = sys.argv[1:] == ["--case-subjects"]
+    selected_module = (
+        "tests.test_malware_analysis_case_subjects_http"
+        if case_subjects
+        else "tests.test_malware_analysis_browser_login_tls"
+        if browser_login
+        else MODULE
+    )
     if (
         os.environ.get("ANALYSIS_TEST_DB_ACK") != "fixture-only"
         or os.environ.get("ANALYSIS_BOOTSTRAP_TLS_ACK") != "fixture-only"
@@ -92,7 +99,11 @@ def main() -> int:
         and unchanged
     )
     receipt = {
-        "suite": "browser-login-tls" if browser_login else "installed-bootstrap-tls-composition",
+        "suite": "case-subjects-tls"
+        if case_subjects
+        else "browser-login-tls"
+        if browser_login
+        else "installed-bootstrap-tls-composition",
         "selectors": [selected_module],
         "tests": result.testsRun,
         "expected_tests": expected,
@@ -111,7 +122,11 @@ def main() -> int:
     directory = ROOT / ".verification/malware-analysis"
     directory.mkdir(parents=True, exist_ok=True)
     stem = directory / (
-        "browser-login-tls-qualification" if browser_login else "bootstrap-tls-qualification"
+        "case-subjects-tls-qualification"
+        if case_subjects
+        else "browser-login-tls-qualification"
+        if browser_login
+        else "bootstrap-tls-qualification"
     )
     # Tracebacks remain diagnostic, but redact the known fixture DSN and password.
     output = log.getvalue().replace(os.environ["ANALYSIS_TEST_DSN"], "[REDACTED]")
