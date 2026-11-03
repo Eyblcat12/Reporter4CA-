@@ -37,6 +37,11 @@ def source_pins() -> dict[str, str]:
 
 
 def main() -> int:
+    if sys.argv[1:] not in ([], ["--browser-login"]):
+        print("Usage: verify_bootstrap_tls.py [--browser-login]", file=sys.stderr)
+        return 2
+    browser_login = sys.argv[1:] == ["--browser-login"]
+    selected_module = "tests.test_malware_analysis_browser_login_tls" if browser_login else MODULE
     if (
         os.environ.get("ANALYSIS_TEST_DB_ACK") != "fixture-only"
         or os.environ.get("ANALYSIS_BOOTSTRAP_TLS_ACK") != "fixture-only"
@@ -75,7 +80,7 @@ def main() -> int:
     before = source_pins()
     started = time.monotonic()
     log = io.StringIO()
-    suite = unittest.defaultTestLoader.loadTestsFromName(MODULE)
+    suite = unittest.defaultTestLoader.loadTestsFromName(selected_module)
     expected = suite.countTestCases()
     result = unittest.TextTestRunner(stream=log, verbosity=2).run(suite)
     unchanged = before == source_pins()
@@ -87,7 +92,8 @@ def main() -> int:
         and unchanged
     )
     receipt = {
-        "suite": "installed-bootstrap-tls-composition",
+        "suite": "browser-login-tls" if browser_login else "installed-bootstrap-tls-composition",
+        "selectors": [selected_module],
         "tests": result.testsRun,
         "expected_tests": expected,
         "failures": len(result.failures),
@@ -104,7 +110,9 @@ def main() -> int:
     }
     directory = ROOT / ".verification/malware-analysis"
     directory.mkdir(parents=True, exist_ok=True)
-    stem = directory / "bootstrap-tls-qualification"
+    stem = directory / (
+        "browser-login-tls-qualification" if browser_login else "bootstrap-tls-qualification"
+    )
     # Tracebacks remain diagnostic, but redact the known fixture DSN and password.
     output = log.getvalue().replace(os.environ["ANALYSIS_TEST_DSN"], "[REDACTED]")
     fixture = sys.modules.get(MODULE)

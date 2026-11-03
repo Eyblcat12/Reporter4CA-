@@ -60,6 +60,8 @@ if (-not $SkipBackend) {
         "tests.test_report_presentation_tables_review"
         "tests.test_report_integrity"
         "tests.test_report_snapshot"
+        "tests.test_malware_analysis_http_security"
+        "tests.test_malware_analysis_browser_login_boundary"
         "tests.test_malware_analysis_identity_optional_imports"
         "tests.test_malware_analysis_contracts"
         "tests.test_malware_analysis_policy"

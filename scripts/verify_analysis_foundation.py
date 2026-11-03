@@ -183,6 +183,7 @@ MODULES = (
     "tests.test_malware_analysis_idempotency_clock",
     "tests.test_malware_analysis_http_boundary",
     "tests.test_malware_analysis_http_security",
+    "tests.test_malware_analysis_browser_login_boundary",
     "tests.test_malware_analysis_persistence",
     "tests.test_malware_analysis_jobs",
     "tests.test_malware_analysis_authority",
