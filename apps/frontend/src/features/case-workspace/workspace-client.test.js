@@ -408,8 +408,14 @@ describe('bounded failures', () => {
   it('retains the frozen command if readback fails after writing and blocks a new key', async () => {
     const h = harness();
     await h.controller.connect();
-    h.store.getItem.mockImplementationOnce(() => {
-      throw Error('readback unavailable');
+    const read = h.store.getItem.getMockImplementation();
+    let failReadback = true;
+    h.store.getItem.mockImplementation((key) => {
+      if (key === STORAGE_KEY && failReadback) {
+        failReadback = false;
+        throw Error('readback unavailable');
+      }
+      return read(key);
     });
     await h.controller.create(h.controller.getSnapshot().profiles.items[0], 'First');
     const frozen = h.controller.getSnapshot().pending;

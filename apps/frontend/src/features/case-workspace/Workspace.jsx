@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { strictJSON } from './protocol.js';
 import { SubjectPanel } from './SubjectPanel.jsx';
 import { EvidencePanel } from './EvidencePanel.jsx';
+import { ManualEvidencePanel } from './ManualEvidencePanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -74,6 +75,8 @@ function WorkspaceView({ controller, state }) {
   const newCommandBlocked =
     !!state.pending ||
     !!state.subjectPending ||
+    !!state.manualPending ||
+    (state.manualRecovery != null && state.manualRecovery !== 'ready') ||
     state.sending ||
     state.recovery !== 'ready' ||
     state.subjectRecovery !== 'ready';
@@ -315,6 +318,7 @@ function WorkspaceView({ controller, state }) {
                   <p>Chọn một case để xem thông tin.</p>
                 )}
               </section>
+              <ManualEvidencePanel controller={controller} state={state} />
               {state.selected && (
                 <SubjectPanel
                   key={`${state.session?.principal_id}:${state.selected.case_id}`}

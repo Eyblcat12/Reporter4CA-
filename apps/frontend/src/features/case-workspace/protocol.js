@@ -313,8 +313,17 @@ export function authorizationURL(v) {
 export function makeAPI(fetcher, cookie) {
   return async function request(
     path,
-    { method = 'GET', headers = {}, body, limit = 16384, empty = false, status = 200 } = {},
+    {
+      method = 'GET',
+      headers = {},
+      body,
+      limit = 16384,
+      empty = false,
+      status = 200,
+      responseParser = strictJSON,
+    } = {},
   ) {
+    requireThat(typeof responseParser === 'function');
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), 20000);
     let response;
@@ -373,7 +382,7 @@ export function makeAPI(fetcher, cookie) {
         data.set(chunk, offset);
         offset += chunk.length;
       });
-      return strictJSON(new TextDecoder('utf-8', { fatal: true }).decode(data), limit);
+      return responseParser(new TextDecoder('utf-8', { fatal: true }).decode(data), limit);
     } catch (error) {
       abort.abort();
       try {

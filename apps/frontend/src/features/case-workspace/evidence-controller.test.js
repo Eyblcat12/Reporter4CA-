@@ -131,7 +131,7 @@ describe('case evidence controller', () => {
     await h.controller.connect();
     let finish;
     h.handle((p) =>
-      p.startsWith(`/cases/${id(10)}/evidence/`)
+      p.startsWith(`/cases/${id(10)}/evidence/custody`)
         ? new Promise((r) => {
             finish = r;
           })

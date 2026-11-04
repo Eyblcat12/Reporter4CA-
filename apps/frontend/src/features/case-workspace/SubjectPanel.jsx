@@ -155,6 +155,8 @@ export function SubjectPanel({ controller, state }) {
     state.auth !== 'ready' ||
     state.sending ||
     !!state.pending ||
+    !!state.manualPending ||
+    (state.manualRecovery != null && state.manualRecovery !== 'ready') ||
     !!pending ||
     state.subjectRecovery !== 'ready' ||
     state.recovery !== 'ready' ||

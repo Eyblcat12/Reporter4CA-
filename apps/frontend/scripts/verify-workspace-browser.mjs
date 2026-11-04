@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createHash } from 'node:crypto';
 
 // Fixed synthetic qualification entry, not a product login client or live IdP probe.
 const input = JSON.parse(await fs.readFile(process.argv[2], 'utf8'));
@@ -28,6 +29,19 @@ try {
     commands = [],
     allCsp = [];
   const subjectCommands = { samples: [], 'analysis-units': [] };
+  const manualCommands = [],
+    manualReceipts = [];
+  const inertCanary = 'SYNTHETIC_BROWSER_MANUAL_BYTES_CANARY';
+  const inertBytes = Buffer.from(
+    `Synthetic inert browser evidence bytes\r\n${inertCanary} e\u0301\r\n`,
+    'utf8',
+  );
+  const inertSha256 = createHash('sha256').update(inertBytes).digest('hex');
+  const inertFile = {
+    name: 'owned-inert-browser-evidence.txt',
+    mimeType: 'application/octet-stream',
+    buffer: inertBytes,
+  };
   let sampleId, unitId, caseReceipt;
   page.on('pageerror', (error) => errors.push(error.message));
   await page.exposeFunction('__reportWorkspaceCsp', (directive) => allCsp.push(directive));
@@ -59,9 +73,17 @@ try {
       return;
     }
     const subjectMatch = /^\/cases\/[0-9a-f-]{36}\/(samples|analysis-units)$/.exec(url.pathname);
-    if ((url.pathname === '/cases' || subjectMatch) && route.request().method() === 'POST') {
+    const manualMatch = /^\/cases\/[0-9a-f-]{36}\/evidence\/manual-imports-v2$/.test(url.pathname);
+    if (
+      (url.pathname === '/cases' || subjectMatch || manualMatch) &&
+      route.request().method() === 'POST'
+    ) {
       const request = route.request();
-      const attempts = subjectMatch ? subjectCommands[subjectMatch[1]] : commands;
+      const attempts = manualMatch
+        ? manualCommands
+        : subjectMatch
+          ? subjectCommands[subjectMatch[1]]
+          : commands;
       attempts.push({
         body: request.postData(),
         key: request.headers()['idempotency-key'],
@@ -75,8 +97,14 @@ try {
         url: target.href,
         headers: { ...request.headers(), host: base.host },
       });
-      assert.equal(response.status(), 201);
-      if (!subjectMatch) caseReceipt = await response.json();
+      assert.equal(response.status(), manualMatch ? 200 : 201);
+      if (!subjectMatch && !manualMatch) caseReceipt = await response.json();
+      if (manualMatch) {
+        const receipt = await response.json();
+        assert.equal(receipt.availability, 'available');
+        assert.equal(receipt.artifact_sha256, inertSha256);
+        manualReceipts.push(receipt);
+      }
       if (subjectMatch) {
         const receipt = await response.json();
         if (subjectMatch[1] === 'samples') {
@@ -150,48 +178,199 @@ try {
     await page.evaluate(() => sessionStorage.getItem('report-subject-pending-v1')),
     null,
   );
-  // Explicit qualification fixture capture: this known synthetic source policy is
-  // not an operator source-choice UI and grants nothing for a real source.
+  // Choose the known synthetic source through the compiled UI. All observed
+  // terms and source permission remain server-owned; the browser declares only
+  // this fixture's manual source claims and explicit human applicability.
   assert.ok(caseReceipt.sources.length > 0);
-  const inertCapture = await page.evaluate(
-    async ({ caseId, policyId }) => {
-      const csrf = document.cookie
-        .split(';')
-        .map((part) => part.trim())
-        .find((part) => part.startsWith('__Host-analysis_csrf='))
-        ?.split('=')[1];
-      if (!csrf) throw new Error('Missing synthetic fixture CSRF');
-      const response = await fetch(`/cases/${caseId}/evidence/manual-imports`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        redirect: 'error',
-        cache: 'no-store',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-CSRF-Token': csrf,
-          'X-Request-ID': crypto.randomUUID(),
-          'Idempotency-Key': crypto.randomUUID(),
-        },
-        body: JSON.stringify({
-          metadata: {
-            source_name: 'Synthetic retained browser evidence',
-            origin: 'analyst_file',
-            import_label: 'Owned benign qualification fixture',
-            original_source_name: null,
-            subject_sha256: null,
-            rights_policy_ref: { policy_id: policyId, version: 1 },
-            attribution: null,
-          },
-          media_type: 'text/plain',
-          body_base64: btoa('Synthetic inert browser evidence bytes'),
-        }),
-      });
-      if (response.status !== 200) throw new Error('Synthetic fixture capture failed');
-      return await response.json();
-    },
-    { caseId: caseReceipt.case_id, policyId: caseReceipt.sources[0].policy_id },
+  const policyId = caseReceipt.sources[0].policy_id;
+  const observedTermsResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return (
+      url.origin === base.origin &&
+      url.pathname === `/cases/${caseReceipt.case_id}/evidence/manual-bases` &&
+      response.request().method() === 'GET' &&
+      response.status() === 200
+    );
+  });
+  await page.getByRole('button', { name: 'Refresh source terms', exact: true }).click();
+  const observedTerms = await (await observedTermsResponse).json();
+  const chosenTerms = observedTerms.items.find((item) => item.policy_id === policyId);
+  assert.ok(chosenTerms?.controls);
+  const expectedPins = {
+    policy_id: chosenTerms.policy_id,
+    policy_version_decimal: chosenTerms.policy_version_decimal,
+    policy_digest: chosenTerms.policy_digest,
+    controls_id: chosenTerms.controls.controls_id,
+    controls_version_decimal: chosenTerms.controls.version_decimal,
+    controls_digest: chosenTerms.controls.body_digest,
+  };
+  const basisChoice = page.getByRole('radio', {
+    name: `${policyId} · version ${chosenTerms.policy_version_decimal}`,
+    exact: true,
+  });
+  await basisChoice.waitFor({ state: 'visible' });
+  assert.equal(await basisChoice.isChecked(), false);
+  await page.getByText(`Full terms for ${policyId}`, { exact: true }).click();
+  const fullTerms = page
+    .locator('details')
+    .filter({ has: page.getByText(`Full terms for ${policyId}`, { exact: true }) });
+  for (const value of Object.values(expectedPins))
+    assert.ok((await fullTerms.innerText()).includes(value));
+  assert.equal(
+    await fullTerms.getByRole('region', { name: 'Raw retention terms', exact: true }).isVisible(),
+    true,
   );
-  assert.equal(inertCapture.availability, 'available');
+  assert.equal(
+    await fullTerms
+      .getByRole('region', { name: 'Derived retention terms', exact: true })
+      .isVisible(),
+    true,
+  );
+  await basisChoice.focus();
+  await basisChoice.press('Space');
+  assert.equal(await basisChoice.isChecked(), true);
+  const applicability = page.getByRole('checkbox', {
+    name: 'I have reviewed the selected terms and confirm this basis applies to my declared manual source.',
+    exact: true,
+  });
+  assert.equal(await applicability.isChecked(), false);
+  assert.equal(await page.getByLabel('File media type', { exact: true }).inputValue(), '');
+  const expectedMetadata = {
+    source_name: 'Synthetic retained browser evidence',
+    origin: 'analyst_file',
+    import_label: 'Owned benign qualification fixture',
+    original_source_name: 'Synthetic offline text export',
+    subject_sha256: 'b'.repeat(64),
+    attribution: 'Synthetic analyst source declaration',
+  };
+  await page.getByLabel('Source name', { exact: true }).fill(expectedMetadata.source_name);
+  await page.getByLabel('Manual origin', { exact: true }).selectOption(expectedMetadata.origin);
+  await page.getByLabel('Import label', { exact: true }).fill(expectedMetadata.import_label);
+  await page
+    .getByLabel('Original source name (optional)', { exact: true })
+    .fill(expectedMetadata.original_source_name);
+  await page
+    .getByLabel('Asserted subject SHA-256 (optional)', { exact: true })
+    .fill(expectedMetadata.subject_sha256);
+  await page
+    .getByLabel('Attribution (optional)', { exact: true })
+    .fill(expectedMetadata.attribution);
+  await page.getByLabel('File media type', { exact: true }).selectOption('text/plain');
+  await page.getByLabel('Inert source file', { exact: true }).setInputFiles(inertFile);
+  assert.equal(manualCommands.length, 0);
+  assert.equal(
+    await page.getByRole('button', { name: 'Import manual evidence', exact: true }).isDisabled(),
+    true,
+  );
+  await applicability.focus();
+  await applicability.press('Space');
+  await page.getByRole('button', { name: 'Import manual evidence', exact: true }).click();
+  await page
+    .getByText(
+      'Confirmation is uncertain. Reselect the exact original file and explicitly retry the saved intent.',
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(manualCommands.length, 1);
+  assert.equal(manualReceipts.length, 1);
+  const originalManualCommand = JSON.parse(manualCommands[0].body);
+  assert.deepEqual(Object.keys(originalManualCommand).sort(), [
+    'basis',
+    'body_base64',
+    'contract_version',
+    'media_type',
+    'metadata',
+  ]);
+  assert.equal(originalManualCommand.contract_version, 'manual-evidence-capture-v2');
+  assert.equal(originalManualCommand.media_type, 'text/plain');
+  assert.deepEqual(originalManualCommand.metadata, expectedMetadata);
+  assert.deepEqual(originalManualCommand.basis, expectedPins);
+  assert.deepEqual(Buffer.from(originalManualCommand.body_base64, 'base64'), inertBytes);
+  const savedManualRaw = await page.evaluate(() =>
+    sessionStorage.getItem('report-manual-evidence-pending-v1'),
+  );
+  assert.equal(typeof savedManualRaw, 'string');
+  const savedManual = JSON.parse(savedManualRaw);
+  assert.equal(savedManual.case_id, caseReceipt.case_id);
+  assert.equal(savedManual.artifact_sha256, inertSha256);
+  assert.equal(savedManual.artifact_size_bytes_decimal, String(inertBytes.byteLength));
+  assert.equal(savedManual.request_id, manualCommands[0].id);
+  assert.equal(savedManual.idempotency_key, manualCommands[0].key);
+  assert.deepEqual(JSON.parse(savedManual.command), {
+    contract_version: 'manual-evidence-capture-v2',
+    metadata: expectedMetadata,
+    basis: expectedPins,
+    media_type: 'text/plain',
+  });
+  assert.equal(savedManualRaw.includes('body_base64'), false);
+  assert.equal(savedManualRaw.includes(inertCanary), false);
+  assert.equal(savedManualRaw.includes(inertBytes.toString('base64')), false);
+  assert.equal(await page.evaluate(() => sessionStorage.length), 1);
+  await page.reload({ waitUntil: 'networkidle' });
+  const manualRecovery = page.getByRole('region', {
+    name: 'Manual import awaiting confirmation',
+    exact: true,
+  });
+  await manualRecovery.waitFor({ state: 'visible' });
+  for (const value of [caseReceipt.case_id, inertSha256, ...Object.values(expectedPins)])
+    assert.ok((await manualRecovery.innerText()).includes(value));
+  const replayFile = page.getByLabel('Reselect original file', { exact: true });
+  const replayManual = page.getByRole('button', {
+    name: 'Replay saved manual import',
+    exact: true,
+  });
+  assert.equal(await replayFile.inputValue(), '');
+  assert.equal(await replayManual.isDisabled(), true);
+  assert.equal(
+    await page.getByRole('region', { name: 'Current source terms', exact: true }).count(),
+    0,
+  );
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('report-manual-evidence-pending-v1')),
+    savedManualRaw,
+  );
+  await listedCase.click();
+  await page.getByText('Case selected.', { exact: true }).waitFor();
+  assert.equal(await replayFile.inputValue(), '');
+  assert.equal(await replayManual.isDisabled(), true);
+  // A same-sized, different inert file is refused before any network mutation.
+  const wrongBytes = Buffer.from(inertBytes);
+  wrongBytes[0] ^= 1;
+  await replayFile.setInputFiles({
+    ...inertFile,
+    name: 'wrong-inert-source.txt',
+    buffer: wrongBytes,
+  });
+  await replayManual.click();
+  await page
+    .getByText('Select the exact original file: its SHA-256 and byte size must match.', {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(manualCommands.length, 1);
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('report-manual-evidence-pending-v1')),
+    savedManualRaw,
+  );
+  assert.equal(await replayFile.inputValue(), '');
+  await replayFile.setInputFiles(inertFile);
+  await replayManual.click();
+  await page.getByText('Evidence import confirmed by the server.', { exact: true }).waitFor();
+  assert.equal(manualCommands.length, 2);
+  assert.deepEqual(manualCommands[0], manualCommands[1]);
+  assert.equal(manualReceipts.length, 2);
+  assert.deepEqual(manualReceipts[0], manualReceipts[1]);
+  const inertCapture = manualReceipts[1];
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('report-manual-evidence-pending-v1')),
+    null,
+  );
+  assert.equal(
+    await page
+      .getByRole('region', { name: 'Manual import awaiting confirmation', exact: true })
+      .count(),
+    0,
+  );
   await page.getByRole('button', { name: 'Refresh evidence', exact: true }).click();
   await page
     .getByRole('button', {
@@ -224,6 +403,9 @@ try {
   const metadata = page.getByRole('region', { name: 'Recorded evidence metadata', exact: true });
   await metadata.getByText(inertCapture.artifact_sha256, { exact: true }).waitFor();
   await metadata.getByText('Synthetic retained browser evidence', { exact: true }).waitFor();
+  await metadata.getByText('Manual import', { exact: true }).waitFor();
+  await metadata.getByText('Analyst file', { exact: true }).waitFor();
+  assert.equal((await page.locator('body').innerText()).includes(inertCanary), false);
   assert.equal(await page.evaluate(() => sessionStorage.length), 0);
   await page.screenshot({
     path: path.join(input.artifacts, 'workspace-light.png'),
@@ -274,6 +456,14 @@ try {
     null,
   );
   assert.equal(await page.getByRole('region', { name: 'Case evidence', exact: true }).count(), 0);
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('report-manual-evidence-pending-v1')),
+    null,
+  );
+  assert.equal(
+    await page.getByRole('region', { name: 'Manual evidence import', exact: true }).count(),
+    0,
+  );
   const finalCsp = await page.evaluate(() => window.__workspaceCsp);
   assert.deepEqual(finalCsp, []);
   assert.deepEqual(allCsp, []);
@@ -292,7 +482,17 @@ try {
     unit_post_attempts: subjectCommands['analysis-units'].length,
     explicit_unit_creation_only: true,
     refreshed_subject_pages_selected: true,
-    actual_inert_fixture_capture: true,
+    actual_inert_manual_ui_capture: true,
+    explicit_reviewed_source_terms_choice: true,
+    manual_applicability_keyboard_confirmed: true,
+    manual_lost_ack_replayed_same_frozen_command: true,
+    manual_post_attempts: manualCommands.length,
+    manual_file_reselected_after_reload: true,
+    manual_wrong_file_refused_without_post: true,
+    manual_recovery_storage_bodyless: true,
+    manual_capture_identity_count: new Set(manualReceipts.map((receipt) => receipt.evidence_id))
+      .size,
+    manual_capture_identity_and_expiry_preserved: true,
     refreshed_custody_metadata_selected: true,
     no_evidence_session_storage: true,
     evidence_keyboard_selection: true,
@@ -300,6 +500,7 @@ try {
     logout_session_status: sessionStatus,
     signed_callback_workspace_navigation: true,
     logout_cleared_visible_case: true,
+    logout_cleared_manual_recovery_and_panel: true,
     external_idp: false,
     synthetic_idp_redirect_intercepted: true,
   };

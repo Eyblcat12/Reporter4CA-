@@ -139,6 +139,8 @@ def main():
             case_intake_enabled=True,
             case_subjects_enabled=True,
             evidence_discovery_enabled=True,
+            manual_bases_enabled=True,
+            manual_capture_v2_enabled=True,
             evidence_dependencies=EvidenceHTTPDependencies(evidence_store),
             manual_evidence_dependencies=ManualEvidenceHTTPDependencies(evidence_store),
             workspace_ui=ui,

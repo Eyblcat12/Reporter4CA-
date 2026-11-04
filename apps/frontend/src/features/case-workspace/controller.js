@@ -1,5 +1,6 @@
 import {
   STORAGE_KEY,
+  csrfCookie,
   authorizationURL,
   closed,
   freezePending,
@@ -20,6 +21,17 @@ import {
   parseUnitReceipt,
 } from './subject-protocol.js';
 import { parseEvidencePage } from './evidence-protocol.js';
+import {
+  MANUAL_STORAGE_KEY,
+  copyManualInput,
+  manualImportBlockReason,
+  parseManualBasesPage,
+  freezeManualPending,
+  parseManualPending,
+  readManualFile,
+  manualCaptureBody,
+  parseManualCaptureReceipt,
+} from './manual-protocol.js';
 
 const page = () => ({
   items: [],
@@ -43,6 +55,10 @@ export function createWorkspaceController({
   cookie = () => document.cookie,
   navigate = (url) => window.location.assign(url),
   randomUUID = () => crypto.randomUUID(),
+  hashBytes = async (bytes) =>
+    Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (value) =>
+      value.toString(16).padStart(2, '0'),
+    ).join(''),
   now = () => Date.now(),
   events = typeof window === 'undefined' ? null : window,
 } = {}) {
@@ -57,8 +73,12 @@ export function createWorkspaceController({
     selected: null,
     subjects: emptySubjects(),
     evidence: evidencePage(),
+    manualBases: evidencePage(),
+    manualReceipt: null,
     subjectPending: null,
     subjectRecovery: 'unknown',
+    manualPending: null,
+    manualRecovery: 'unknown',
     pending: null,
     recovery: 'unknown',
     sending: false,
@@ -66,12 +86,14 @@ export function createWorkspaceController({
     error: '',
   };
   let generation = 0,
-    serial = { cases: 0, profiles: 0, samples: 0, units: 0, evidence: 0 },
+    serial = { cases: 0, profiles: 0, samples: 0, units: 0, evidence: 0, manualBases: 0 },
     caseGeneration = 0,
     locked = false,
-    expiryTimer = null;
+    expiryTimer = null,
+    verifiedSessionCsrf = null;
   let clearRecoveryRequired = false,
-    subjectDiscardRequired = false;
+    subjectDiscardRequired = false,
+    manualDiscardRequired = false;
   const emit = (patch) => {
     state = { ...state, ...patch };
     listeners.forEach((fn) => fn());
@@ -88,7 +110,12 @@ export function createWorkspaceController({
   function clearStored() {
     storage.removeItem(STORAGE_KEY);
     storage.removeItem(SUBJECT_STORAGE_KEY);
-    if (storage.getItem(STORAGE_KEY) !== null || storage.getItem(SUBJECT_STORAGE_KEY) !== null)
+    storage.removeItem(MANUAL_STORAGE_KEY);
+    if (
+      storage.getItem(MANUAL_STORAGE_KEY) !== null ||
+      storage.getItem(STORAGE_KEY) !== null ||
+      storage.getItem(SUBJECT_STORAGE_KEY) !== null
+    )
       throw new Error('Recovery storage could not be cleared.');
   }
   function resetSubjects() {
@@ -96,9 +123,11 @@ export function createWorkspaceController({
     serial.samples++;
     serial.units++;
     serial.evidence++;
+    serial.manualBases++;
     return emptySubjects();
   }
   function expired() {
+    verifiedSessionCsrf = null;
     stopExpiry();
     generation++;
     serial.cases++;
@@ -111,6 +140,8 @@ export function createWorkspaceController({
       selected: null,
       subjects: resetSubjects(),
       evidence: evidencePage(),
+      manualBases: evidencePage(),
+      manualReceipt: null,
       sending: false,
       message: '',
       error:
@@ -344,16 +375,331 @@ export function createWorkspaceController({
         });
     }
   }
+
+  function restoreManual(authScope) {
+    let previous = null;
+    try {
+      if (state.manualPending)
+        previous = parseManualPending(JSON.stringify(state.manualPending), authScope);
+    } catch {
+      /* A different HUMAN never inherits the original intent. */
+    }
+    try {
+      if (manualDiscardRequired) {
+        storage.removeItem(MANUAL_STORAGE_KEY);
+        if (storage.getItem(MANUAL_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        manualDiscardRequired = false;
+        previous = null;
+      }
+      const raw = storage.getItem(MANUAL_STORAGE_KEY);
+      let pending = previous;
+      if (raw !== null) {
+        try {
+          const restored = parseManualPending(raw, authScope);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(restored))
+            return { manualPending: previous, manualRecovery: 'unavailable' };
+          pending = restored;
+        } catch {
+          // A known uncertain intent must survive storage corruption until explicit discard.
+          if (previous) return { manualPending: previous, manualRecovery: 'unavailable' };
+          storage.removeItem(MANUAL_STORAGE_KEY);
+          if (storage.getItem(MANUAL_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        }
+      }
+      if (pending && JSON.stringify(pending) !== raw) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(MANUAL_STORAGE_KEY, saved);
+        if (storage.getItem(MANUAL_STORAGE_KEY) !== saved) throw new Error('Recovery changed.');
+      }
+      return { manualPending: pending, manualRecovery: 'ready' };
+    } catch {
+      return { manualPending: previous, manualRecovery: 'unavailable' };
+    }
+  }
+  async function loadManualBases(after = null, history = []) {
+    if (checkExpiry() || state.auth !== 'ready' || !state.selected) return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      seq = ++serial.manualBases;
+    const selectedScope = {
+      workspace_id: state.context.workspace_id,
+      customer_id: state.selected.customer_id,
+      case_id: state.selected.case_id,
+    };
+    emit({ manualBases: { ...evidencePage(), after, history, status: 'loading' } });
+    try {
+      const value = parseManualBasesPage(
+        await api(
+          `/cases/${selectedScope.case_id}/evidence/manual-bases?limit=25${after ? `&after=${after}` : ''}`,
+          { limit: 1048576 },
+        ),
+        selectedScope,
+      );
+      if (
+        epoch !== generation ||
+        caseEpoch !== caseGeneration ||
+        seq !== serial.manualBases ||
+        checkExpiry()
+      )
+        return;
+      emit({
+        manualBases: { ...value, after, history, selected: null, status: 'ready', error: '' },
+      });
+    } catch (error) {
+      if (
+        epoch !== generation ||
+        caseEpoch !== caseGeneration ||
+        seq !== serial.manualBases ||
+        checkExpiry()
+      )
+        return;
+      if (error.status === 401) expired();
+      else
+        emit({
+          manualBases: {
+            ...evidencePage(),
+            after,
+            history,
+            status: 'error',
+            error:
+              error.status === 403 || error.status === 404
+                ? 'Legal-basis terms are unavailable with your current case access.'
+                : 'Unable to load legal-basis terms. Refresh to retry.',
+          },
+        });
+    }
+  }
+  function manualSessionCurrent() {
+    if (state.auth !== 'ready') return false;
+    try {
+      if (verifiedSessionCsrf && csrfCookie(cookie()) === verifiedSessionCsrf) return true;
+    } catch {
+      /* Invalid or replaced cookie requires a fresh session verification. */
+    }
+    expired();
+    return false;
+  }
+  function manualLaneClear() {
+    if (
+      state.manualPending ||
+      state.manualRecovery !== 'ready' ||
+      manualDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return false;
+    try {
+      if (storage.getItem(MANUAL_STORAGE_KEY) === null) return true;
+      emit({
+        ...restoreManual(scope()),
+        error: 'Resolve the saved manual import before sending another command.',
+      });
+    } catch {
+      emit({
+        manualRecovery: 'unavailable',
+        error: 'Recheck manual recovery storage before sending another command.',
+      });
+    }
+    return false;
+  }
+  function manualOtherLanesReady() {
+    return (
+      !state.pending &&
+      !state.subjectPending &&
+      state.recovery === 'ready' &&
+      state.subjectRecovery === 'ready' &&
+      !clearRecoveryRequired &&
+      !subjectDiscardRequired &&
+      storage.getItem(STORAGE_KEY) === null &&
+      storage.getItem(SUBJECT_STORAGE_KEY) === null
+    );
+  }
+  async function submitManual(file, input, creating) {
+    if (
+      locked ||
+      checkExpiry() ||
+      state.auth !== 'ready' ||
+      !manualSessionCurrent() ||
+      !state.selected ||
+      state.manualRecovery !== 'ready' ||
+      manualDiscardRequired ||
+      (creating ? state.manualPending || state.selected.state === 'archived' : !state.manualPending)
+    )
+      return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      operationCsrf = verifiedSessionCsrf;
+    const selectedScope = {
+      ...scope(),
+      customer_id: state.selected.customer_id,
+      case_id: state.selected.case_id,
+    };
+    const current = () =>
+      epoch === generation &&
+      caseEpoch === caseGeneration &&
+      !checkExpiry() &&
+      state.auth === 'ready' &&
+      manualSessionCurrent() &&
+      state.selected?.case_id === selectedScope.case_id &&
+      state.selected?.customer_id === selectedScope.customer_id;
+    let pending = state.manualPending,
+      saved = false;
+    locked = true;
+    emit({
+      sending: true,
+      error: '',
+      manualReceipt: null,
+      message: 'Checking the selected evidence file…',
+    });
+    try {
+      if (!manualOtherLanesReady()) throw new Error('Recheck recovery storage before importing.');
+      let preparedInput, selectedBasis, basisSnapshot;
+      if (creating) {
+        selectedBasis = state.manualBases.selected;
+        if (
+          state.manualBases.status !== 'ready' ||
+          !state.manualBases.items.includes(selectedBasis)
+        )
+          throw new Error('Select a reviewed legal basis for this case.');
+        const blockedReason = manualImportBlockReason(selectedBasis, now());
+        if (blockedReason) throw new Error(blockedReason);
+        preparedInput = copyManualInput(input);
+        basisSnapshot = JSON.stringify(selectedBasis);
+        if (storage.getItem(MANUAL_STORAGE_KEY) !== null)
+          throw new Error('Recovery storage changed. Reconnect before importing.');
+      } else {
+        pending = parseManualPending(JSON.stringify(pending), selectedScope);
+        if (storage.getItem(MANUAL_STORAGE_KEY) !== JSON.stringify(pending))
+          throw new Error('Recovery storage changed. Reconnect before replay.');
+      }
+      const command = creating ? preparedInput : JSON.parse(pending.command);
+      const identity = await readManualFile(file, command.media_type, hashBytes);
+      if (!current()) return;
+      if (!manualOtherLanesReady())
+        throw new Error('Recovery storage changed during file preparation.');
+      if (creating) {
+        if (
+          state.manualBases.status !== 'ready' ||
+          state.manualBases.selected !== selectedBasis ||
+          !state.manualBases.items.includes(selectedBasis) ||
+          JSON.stringify(selectedBasis) !== basisSnapshot
+        )
+          throw new Error(
+            'Legal-basis selection changed. Review the current terms before importing.',
+          );
+        const blockedReason = manualImportBlockReason(JSON.parse(basisSnapshot), now());
+        if (blockedReason) throw new Error(blockedReason);
+        if (storage.getItem(MANUAL_STORAGE_KEY) !== null)
+          throw new Error('Recovery storage changed during file preparation.');
+        pending = freezeManualPending(
+          selectedScope,
+          preparedInput,
+          JSON.parse(basisSnapshot),
+          { sha256: identity.sha256, size_bytes_decimal: identity.size_bytes_decimal },
+          randomUUID,
+        );
+        emit({ manualPending: pending });
+        try {
+          const raw = JSON.stringify(pending);
+          storage.setItem(MANUAL_STORAGE_KEY, raw);
+          if (storage.getItem(MANUAL_STORAGE_KEY) !== raw) throw new Error('Recovery changed.');
+        } catch {
+          emit({ manualRecovery: 'unavailable' });
+          throw new Error(
+            'Evidence was not sent. Recovery storage could not save the original intent.',
+          );
+        }
+      }
+      saved = true;
+      if (
+        identity.sha256 !== pending.artifact_sha256 ||
+        identity.size_bytes_decimal !== pending.artifact_size_bytes_decimal
+      )
+        throw new Error('Select the exact original file: its SHA-256 and byte size must match.');
+      if (storage.getItem(MANUAL_STORAGE_KEY) !== JSON.stringify(pending)) {
+        emit({ manualRecovery: 'unavailable' });
+        throw new Error('Recovery storage changed after file preparation.');
+      }
+      const body = manualCaptureBody(pending, identity.bytes);
+      if (!current()) return;
+      emit({ message: 'Sending the frozen evidence import…' });
+      const receipt = await api(pending.path, {
+        method: 'POST',
+        limit: 65536,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': operationCsrf,
+          'X-Request-ID': pending.request_id,
+          'Idempotency-Key': pending.idempotency_key,
+        },
+        body,
+        responseParser: (raw) => parseManualCaptureReceipt(raw, pending),
+      });
+      if (!current()) return;
+      // Never remove a record externally replaced during a network await.
+      try {
+        if (storage.getItem(MANUAL_STORAGE_KEY) !== JSON.stringify(pending))
+          throw new Error('Recovery changed.');
+        storage.removeItem(MANUAL_STORAGE_KEY);
+        if (storage.getItem(MANUAL_STORAGE_KEY) !== null)
+          throw new Error('Recovery removal failed.');
+      } catch {
+        emit({ manualRecovery: 'unavailable' });
+        throw new Error(
+          'The response arrived but recovery storage changed. Keep the original intent.',
+        );
+      }
+      emit({
+        manualPending: null,
+        manualReceipt: receipt,
+        manualBases: { ...state.manualBases, selected: null },
+        message: 'Evidence import confirmed by the server.',
+        error: '',
+      });
+      await loadEvidence();
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) expired();
+      else {
+        try {
+          const raw = storage.getItem(MANUAL_STORAGE_KEY);
+          if (pending && raw !== JSON.stringify(pending)) emit({ manualRecovery: 'unavailable' });
+          if (!pending && raw !== null) emit({ manualRecovery: 'unavailable' });
+        } catch {
+          emit({ manualRecovery: 'unavailable' });
+        }
+        emit({
+          error:
+            error.status === 409
+              ? 'Import conflict. Keep the original file and frozen intent; review current terms without replacing its pins or key.'
+              : error.status === 403 || error.status === 404
+                ? 'This import is unavailable with current case access or source rights.'
+                : error.message || 'Unable to confirm the evidence import.',
+          message:
+            saved || state.manualPending
+              ? 'Confirmation is uncertain. Reselect the exact original file and explicitly retry the saved intent.'
+              : 'Evidence was not sent. Check the file, source fields and selected legal basis.',
+        });
+      }
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
   async function sendSubject(pending) {
     if (
       locked ||
       checkExpiry() ||
       state.auth !== 'ready' ||
       state.subjectRecovery !== 'ready' ||
+      state.manualPending ||
+      state.manualRecovery !== 'ready' ||
+      manualDiscardRequired ||
       subjectDiscardRequired ||
       clearRecoveryRequired
     )
       return;
+    if (!manualLaneClear()) return;
     locked = true;
     const epoch = generation,
       caseEpoch = caseGeneration;
@@ -419,10 +765,13 @@ export function createWorkspaceController({
       state.selected.state === 'archived' ||
       state.pending ||
       state.subjectPending ||
+      state.manualPending ||
+      state.manualRecovery !== 'ready' ||
       state.recovery !== 'ready' ||
       state.subjectRecovery !== 'ready'
     )
       return;
+    if (!manualLaneClear()) return;
     // A sample unit must refer to an explicitly selected listed/receipt sample.
     if (
       operation === 'unit' &&
@@ -461,6 +810,7 @@ export function createWorkspaceController({
   }
   async function connect() {
     if (locked) return;
+    verifiedSessionCsrf = null;
     stopExpiry();
     const epoch = ++generation;
     serial.cases++;
@@ -473,6 +823,8 @@ export function createWorkspaceController({
       selected: null,
       subjects: resetSubjects(),
       evidence: evidencePage(),
+      manualBases: evidencePage(),
+      manualReceipt: null,
       sending: false,
       message: '',
       error: '',
@@ -480,8 +832,17 @@ export function createWorkspaceController({
     try {
       const context = parseContext(await api('/workspace/context'));
       if (epoch !== generation) return;
+      let sessionCsrf = null;
+      try {
+        sessionCsrf = csrfCookie(cookie());
+      } catch {
+        /* GET still determines sign-in state. */
+      }
       const session = parseSession(await api('/session'));
       if (epoch !== generation) return;
+      if (!sessionCsrf || csrfCookie(cookie()) !== sessionCsrf)
+        throw new Error('Session cookies changed. Reconnect before continuing.');
+      verifiedSessionCsrf = sessionCsrf;
       const selectedScope = {
         origin,
         workspace_id: context.workspace_id,
@@ -529,12 +890,16 @@ export function createWorkspaceController({
       const recovered = clearRecoveryRequired
         ? { subjectPending: null, subjectRecovery: 'unavailable' }
         : restoreSubject(selectedScope);
+      const manualRecovered = clearRecoveryRequired
+        ? { manualPending: null, manualRecovery: 'unavailable' }
+        : restoreManual(selectedScope);
       emit({
         context,
         session,
         pending,
         recovery,
         ...recovered,
+        ...manualRecovered,
         auth: 'ready',
         message,
         error: '',
@@ -556,6 +921,7 @@ export function createWorkspaceController({
   }
   async function login() {
     if (locked) return;
+    verifiedSessionCsrf = null;
     locked = true;
     stopExpiry();
     const epoch = ++generation;
@@ -566,6 +932,8 @@ export function createWorkspaceController({
       selected: null,
       subjects: resetSubjects(),
       evidence: evidencePage(),
+      manualBases: evidencePage(),
+      manualReceipt: null,
       session: null,
       message: '',
       error: '',
@@ -592,7 +960,17 @@ export function createWorkspaceController({
     }
   }
   async function send(pending) {
-    if (locked || checkExpiry() || state.auth !== 'ready' || state.recovery !== 'ready') return;
+    if (
+      locked ||
+      checkExpiry() ||
+      state.auth !== 'ready' ||
+      state.recovery !== 'ready' ||
+      state.manualPending ||
+      state.manualRecovery !== 'ready' ||
+      manualDiscardRequired
+    )
+      return;
+    if (!manualLaneClear()) return;
     locked = true;
     const epoch = generation;
     emit({ sending: true, error: '', message: 'Sending the saved case command\u2026' });
@@ -620,6 +998,8 @@ export function createWorkspaceController({
         selected,
         subjects: resetSubjects(),
         evidence: evidencePage(),
+        manualBases: evidencePage(),
+        manualReceipt: null,
         pending: null,
         message: 'Case creation confirmed. The returned case is selected.',
       });
@@ -628,6 +1008,7 @@ export function createWorkspaceController({
         loadSubjects('samples'),
         loadSubjects('analysis-units'),
         loadEvidence(),
+        loadManualBases(),
       ]);
     } catch (error) {
       if (epoch !== generation || checkExpiry()) return;
@@ -670,11 +1051,80 @@ export function createWorkspaceController({
         selected: row,
         subjects: resetSubjects(),
         evidence: evidencePage(),
+        manualBases: evidencePage(),
+        manualReceipt: null,
         message: 'Case selected.',
         error: '',
       });
-      await Promise.all([loadSubjects('samples'), loadSubjects('analysis-units'), loadEvidence()]);
+      await Promise.all([
+        loadSubjects('samples'),
+        loadSubjects('analysis-units'),
+        loadEvidence(),
+        loadManualBases(),
+      ]);
     },
+
+    recheckManualStorage() {
+      if (locked || checkExpiry() || state.auth !== 'ready') return;
+      if (clearRecoveryRequired) return connect();
+      emit({ ...restoreManual(scope()), error: '', message: '' });
+    },
+    refreshManualBases() {
+      return loadManualBases(state.manualBases.after, state.manualBases.history);
+    },
+    nextManualBases() {
+      const value = state.manualBases;
+      if (value.status === 'ready' && value.next_after)
+        return loadManualBases(value.next_after, [...value.history, value.after].slice(-1000));
+    },
+    previousManualBases() {
+      const value = state.manualBases;
+      if (value.status === 'ready' && value.history.length)
+        return loadManualBases(value.history.at(-1), value.history.slice(0, -1));
+    },
+    selectManualBasis(row) {
+      if (
+        !locked &&
+        !checkExpiry() &&
+        state.auth === 'ready' &&
+        state.selected &&
+        state.manualBases.status === 'ready' &&
+        state.manualBases.items.includes(row)
+      )
+        emit({
+          manualBases: { ...state.manualBases, selected: row },
+          error: '',
+          message: 'Legal-basis terms selected for review.',
+        });
+    },
+    createManualEvidence(input, file) {
+      return submitManual(file, input, true);
+    },
+    replayManualEvidence(file) {
+      return submitManual(file, undefined, false);
+    },
+    discardManualEvidence() {
+      if (locked || checkExpiry() || state.auth !== 'ready') return;
+      manualDiscardRequired = true;
+      try {
+        storage.removeItem(MANUAL_STORAGE_KEY);
+        if (storage.getItem(MANUAL_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        manualDiscardRequired = false;
+        emit({
+          manualPending: null,
+          manualRecovery: 'ready',
+          error: '',
+          message: 'Local import recovery discarded. This does not undo a committed server import.',
+        });
+      } catch {
+        emit({
+          manualRecovery: 'unavailable',
+          message: '',
+          error: 'Recovery could not be discarded. Reconnect to finish the requested discard.',
+        });
+      }
+    },
+
     refreshEvidence() {
       return loadEvidence(state.evidence.after, state.evidence.history);
     },
@@ -784,12 +1234,15 @@ export function createWorkspaceController({
         checkExpiry() ||
         state.pending ||
         state.subjectPending ||
+        state.manualPending ||
+        state.manualRecovery !== 'ready' ||
         state.subjectRecovery !== 'ready' ||
         state.recovery !== 'ready' ||
         state.auth !== 'ready' ||
         !state.profiles.items.includes(profile)
       )
         return;
+      if (!manualLaneClear()) return;
       let pending;
       try {
         pending = freezePending(scope(), profile, title, randomUUID);
@@ -818,6 +1271,7 @@ export function createWorkspaceController({
     },
     async logout() {
       if (locked) return;
+      verifiedSessionCsrf = null;
       locked = true;
       stopExpiry();
       const epoch = ++generation;
@@ -838,8 +1292,12 @@ export function createWorkspaceController({
         selected: null,
         subjects: resetSubjects(),
         evidence: evidencePage(),
+        manualBases: evidencePage(),
+        manualReceipt: null,
         subjectPending: null,
         subjectRecovery: 'unknown',
+        manualPending: null,
+        manualRecovery: 'unknown',
         pending: null,
         recovery: 'unknown',
         message: '',
@@ -866,6 +1324,7 @@ export function createWorkspaceController({
       }
     },
     dispose() {
+      verifiedSessionCsrf = null;
       stopExpiry();
       events?.removeEventListener?.('focus', checkExpiry);
       events?.document?.removeEventListener?.('visibilitychange', checkExpiry);
@@ -878,6 +1337,8 @@ export function createWorkspaceController({
         selected: null,
         subjects: resetSubjects(),
         evidence: evidencePage(),
+        manualBases: evidencePage(),
+        manualReceipt: null,
         message: '',
         error: '',
         sending: false,
