@@ -184,11 +184,11 @@ def main():
             content_path = f"/cases/{seeded['case']['case_id']}/drafts/{seeded['draft'].draft_id}"
             content_reads = 0
 
-            async def revoke_before_second_content(scope, receive, send):
+            async def revoke_before_final_content(scope, receive, send):
                 nonlocal content_reads
                 if scope.get("type") == "http" and scope.get("path") == content_path:
                     content_reads += 1
-                    if content_reads == 2:
+                    if content_reads == 3:
                         # Mutate actual owned evidence state; original source/authority
                         # validators determine the response. No mocked allow decision.
                         holder.admin.execute(
@@ -197,7 +197,7 @@ def main():
                         )
                 await original_app(scope, receive, send)
 
-            app = revoke_before_second_content
+            app = revoke_before_final_content
         with tempfile.TemporaryDirectory(
             prefix="workspace-local-tls-", dir=args.artifacts.parent
         ) as temporary:
@@ -346,10 +346,10 @@ def main():
                 if (
                     result["draft_count"] != 1
                     or result["derived_retention_count"] != 1
-                    or content_reads != 2
+                    or content_reads != 3
                 ):
                     raise RuntimeError(
-                        "Exactly one genuine draft/ledger and two explicit reads required"
+                        "Exactly one genuine draft/ledger and three explicit reads required"
                     )
             if result["analysis_case_count"] != 1 or result["creation_origin_count"] != 1:
                 raise RuntimeError("Exactly one committed case required")

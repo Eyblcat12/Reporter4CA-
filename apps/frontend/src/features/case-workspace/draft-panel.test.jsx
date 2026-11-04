@@ -185,6 +185,30 @@ function setup(overrides = {}, enclosingForm = false) {
 }
 
 describe('recorded draft discovery and explicit reads', () => {
+  it.each(['error', 'unavailable'])(
+    'allows Previous after a %s page failure with retained history',
+    (status) => {
+      const { controller } = setup({
+        drafts: page({
+          status,
+          error: 'Page unavailable',
+          history: [null],
+          after: id(30),
+          items: [],
+          selected: null,
+        }),
+      });
+      const pagination = screen.getByRole('navigation', { name: 'Draft pages' });
+      const previous = within(pagination).getByRole('button', { name: 'Previous', exact: true });
+      expect(previous.disabled).toBe(false);
+      fireEvent.click(previous);
+      expect(controller.previousDrafts).toHaveBeenCalledTimes(1);
+      expect(within(pagination).getByRole('button', { name: 'Next', exact: true }).disabled).toBe(
+        true,
+      );
+    },
+  );
+
   it('is benign without new state and removes detail after authentication ends', () => {
     const { container, update } = setup({ drafts: undefined });
     expect(container.textContent).toBe('');

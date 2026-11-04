@@ -303,7 +303,11 @@ export function DraftPanel({ controller, state }) {
         <span>Current page · up to 25 rows · Previous pages available: {page.history.length}</span>
         <button
           type="button"
-          disabled={!canRead || page.status !== 'ready' || !page.history.length}
+          disabled={
+            !canRead ||
+            !['ready', 'error', 'unavailable'].includes(page.status) ||
+            !page.history.length
+          }
           onClick={() => controller.previousDrafts()}
         >
           Previous

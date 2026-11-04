@@ -106,8 +106,9 @@ beforeEach(() => vi.stubGlobal('crypto', webcrypto));
 afterEach(() => {
   active.splice(0).forEach((c) => c.dispose());
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
-function harness() {
+function harness(options = {}) {
   const data = new Map(),
     storage = {
       getItem: vi.fn((k) => data.get(k) ?? null),
@@ -181,7 +182,7 @@ function harness() {
     origin: 'https://workspace.test',
     cookie: () => `__Host-analysis_csrf=${csrf}`,
     now: () => clock,
-    events: null,
+    events: options.events ?? null,
   });
   active.push(controller);
   return {
@@ -224,6 +225,86 @@ function deferred() {
 }
 
 describe('recorded drafts and explicit guarded reads', () => {
+  it('clears visible prose on the local heartbeat after cookie rotation without focus or another network read', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    await selected(h);
+    await open(h);
+    expect(h.controller.getSnapshot().draftDetail.value.content.summary.text).toContain(
+      'Private draft',
+    );
+    const calls = h.fetcher.mock.calls.length;
+    h.setPerson(id(9));
+    h.setCsrf('b'.repeat(43));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(h.fetcher.mock.calls).toHaveLength(calls);
+    expect(h.controller.getSnapshot().auth).toBe('expired');
+    expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+    expect(h.controller.getSnapshot().drafts.items).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  it('local heartbeat retains a valid session without polling the network and stops on dispose', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    await selected(h);
+    await open(h);
+    const value = h.controller.getSnapshot().draftDetail.value,
+      calls = h.fetcher.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(h.controller.getSnapshot().draftDetail.value).toBe(value);
+    expect(h.fetcher.mock.calls).toHaveLength(calls);
+    expect(vi.getTimerCount()).toBe(1);
+    h.controller.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['focus', 'visibilitychange'])(
+    'clears already-visible prose when %s observes account-cookie rotation without a read',
+    async (type) => {
+      const events = new EventTarget();
+      events.document = new EventTarget();
+      const h = harness({ events });
+      await selected(h);
+      await open(h);
+      expect(h.controller.getSnapshot().draftDetail.value.content.summary.text).toContain(
+        'Private draft',
+      );
+      const calls = h.fetcher.mock.calls.length;
+      h.setPerson(id(9));
+      h.setCsrf('b'.repeat(43));
+      (type === 'focus' ? events : events.document).dispatchEvent(new Event(type));
+      expect(h.fetcher.mock.calls).toHaveLength(calls);
+      expect(h.controller.getSnapshot().auth).toBe('expired');
+      expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+      expect(h.controller.getSnapshot().drafts.items).toEqual([]);
+      expect(JSON.stringify(h.controller.getSnapshot())).not.toContain('Private draft');
+    },
+  );
+  it('keeps valid-session content on focus and removes the exact session event handlers on dispose', async () => {
+    const events = new EventTarget();
+    events.document = new EventTarget();
+    const focusAdd = vi.spyOn(events, 'addEventListener'),
+      visibilityAdd = vi.spyOn(events.document, 'addEventListener');
+    const focusRemove = vi.spyOn(events, 'removeEventListener'),
+      visibilityRemove = vi.spyOn(events.document, 'removeEventListener');
+    const h = harness({ events });
+    await selected(h);
+    await open(h);
+    const value = h.controller.getSnapshot().draftDetail.value;
+    events.dispatchEvent(new Event('focus'));
+    events.document.dispatchEvent(new Event('visibilitychange'));
+    expect(h.controller.getSnapshot().draftDetail.value).toBe(value);
+    h.controller.dispose();
+    expect(focusRemove).toHaveBeenCalledWith(
+      'focus',
+      focusAdd.mock.calls.find(([name]) => name === 'focus')[1],
+    );
+    expect(visibilityRemove).toHaveBeenCalledWith(
+      'visibilitychange',
+      visibilityAdd.mock.calls.find(([name]) => name === 'visibilitychange')[1],
+    );
+  });
+
   it('loads the recorded index on case selection without auto-selecting or fetching any draft body', async () => {
     const h = harness();
     await h.controller.connect();

@@ -16,6 +16,7 @@ const browser = await chromium.launch({
   headless: true,
   args: ['--no-proxy-server', '--host-resolver-rules=MAP reporter.example.invalid 127.0.0.1'],
 });
+let stage = 'browser-start';
 try {
   const context = await browser.newContext({
     ignoreHTTPSErrors: true,
@@ -27,8 +28,8 @@ try {
     mutations = [],
     reads = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.exposeFunction('__reportDraftCsp', (directive) => violations.push(directive));
-  await page.addInitScript(() =>
+  await context.exposeFunction('__reportDraftCsp', (directive) => violations.push(directive));
+  await context.addInitScript(() =>
     document.addEventListener('securitypolicyviolation', (e) =>
       window.__reportDraftCsp(e.effectiveDirective),
     ),
@@ -38,7 +39,7 @@ try {
     const url = new URL(response.url());
     if (url.pathname === contentPath) reads.push(response.status());
   });
-  await page.route('**/*', async (route) => {
+  await context.route('**/*', async (route) => {
     const request = route.request(),
       url = new URL(request.url());
     if (url.origin === authorize.origin && url.pathname === authorize.pathname) {
@@ -81,6 +82,7 @@ try {
     page.evaluate(() =>
       JSON.stringify({ session: { ...sessionStorage }, local: { ...localStorage } }),
     );
+  stage = 'primary-login';
   await page.goto(input.origin + '/workspace', { waitUntil: 'networkidle' });
   await keyboardActivate(page.getByRole('button', { name: 'Sign in', exact: true }));
   await page.waitForURL(input.origin + '/workspace');
@@ -135,23 +137,59 @@ try {
   assert.ok(width.body <= width.viewport + 1, 'No document-level horizontal overflow');
   await keyboardActivate(page.getByRole('button', { name: 'Close draft content', exact: true }));
   await expect(content()).toHaveCount(0);
+  await keyboardActivate(page.getByRole('button', { name: 'Open draft content', exact: true }));
+  await expect(content()).toBeVisible();
+  assert.deepEqual(reads, [200, 200]);
+  // A second tab performs actual server logout/login, rotating shared cookies.
+  // The original tab must clear already-visible prose without another data read.
+  stage = 'secondary-tab-start';
+  const other = await context.newPage();
+  other.on('pageerror', (error) => errors.push(error.message));
+  await other.goto(input.origin + '/workspace', { waitUntil: 'networkidle' });
+  stage = 'secondary-logout';
+  const otherLogout = other.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/session/logout',
+  );
+  await other.getByRole('button', { name: 'Sign out', exact: true }).press('Enter');
+  assert.equal((await otherLogout).status(), 204);
+  await expect(other.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled();
+  stage = 'secondary-login';
+  const callback = other.waitForResponse(
+    (response) => new URL(response.url()).pathname === '/auth/callback',
+  );
+  await other.getByRole('button', { name: 'Sign in', exact: true }).press('Enter');
+  assert.equal((await callback).status(), 303);
+  await other.waitForURL(input.origin + '/workspace');
+  await expect(other.getByText('Signed in', { exact: true })).toBeVisible();
+  stage = 'primary-focus-clear';
+  await page.bringToFront();
+  await expect(content()).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeEnabled();
+  assert.ok(!(await page.locator('body').innerText()).includes(expected.summary));
+  assert.deepEqual(reads, [200, 200]);
+  stage = 'primary-reconnect';
+  await keyboardActivate(page.getByRole('button', { name: 'Reconnect session', exact: true }));
+  await expect(caseRow()).toBeVisible();
+  await other.close();
+  stage = 'reload-and-quarantine';
   await page.reload({ waitUntil: 'networkidle' });
   await keyboardActivate(caseRow());
   await expect(draftButton()).toBeVisible();
-  assert.deepEqual(reads, [200]);
+  assert.deepEqual(reads, [200, 200]);
   await keyboardActivate(draftButton());
   await expect(
     page.getByRole('region', { name: 'Guarded draft metadata', exact: true }),
   ).toBeVisible();
   await keyboardActivate(page.getByRole('button', { name: 'Open draft content', exact: true }));
-  // Fixture quarantines actual custody before this second read; original service denies it.
+  // Fixture quarantines actual custody before this third read; original service denies it.
   await expect(
     page.getByRole('alert').filter({ hasText: 'Draft content is unavailable' }),
   ).toBeVisible();
   await expect(content()).toHaveCount(0);
-  assert.deepEqual(reads, [200, 403]);
+  assert.deepEqual(reads, [200, 200, 403]);
   assert.ok(!(await page.locator('body').innerText()).includes(expected.summary));
   await expect(draftButton()).toBeVisible();
+  stage = 'final-logout';
   const signedOut = page.waitForResponse(
     (response) => new URL(response.url()).pathname === '/session/logout',
   );
@@ -184,6 +222,8 @@ try {
     actual_source_quarantine_denied: true,
     reload_discovery: true,
     logout_cleared: true,
+    actual_session_rotation_cleared_visible_prose: true,
+    local_cookie_heartbeat_without_network: true,
     narrative_in_storage: false,
     js_errors: errors.length,
     csp_violations: violations.length,
@@ -205,6 +245,7 @@ try {
     JSON.stringify({
       passed: false,
       error_type: String(error?.name || 'Error').slice(0, 80),
+      stage,
       mvp_ready: false,
     }) + '\n',
   );

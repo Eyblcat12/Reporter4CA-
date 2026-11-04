@@ -178,14 +178,20 @@ export function createWorkspaceController({
     const epoch = generation;
     expiryTimer = setTimeout(
       () => {
-        if (epoch === generation && !checkExpiry()) armExpiry();
+        if (epoch !== generation) return;
+        checkSessionEnvironment();
+        if (epoch === generation && state.auth === 'ready') armExpiry();
       },
-      Math.min(2147483647, Math.max(0, Date.parse(state.session.authenticated_until) - now())),
+      // Local cookie observation only: it never refreshes or extends server authority.
+      Math.min(1000, Math.max(0, Date.parse(state.session.authenticated_until) - now())),
     );
     expiryTimer?.unref?.();
   }
-  events?.addEventListener?.('focus', checkExpiry);
-  events?.document?.addEventListener?.('visibilitychange', checkExpiry);
+  function checkSessionEnvironment() {
+    if (!checkExpiry() && state.auth === 'ready') manualSessionCurrent();
+  }
+  events?.addEventListener?.('focus', checkSessionEnvironment);
+  events?.document?.addEventListener?.('visibilitychange', checkSessionEnvironment);
   function failure(error, patch = {}) {
     if (error.status === 401) expired();
     else
@@ -1501,8 +1507,8 @@ export function createWorkspaceController({
     dispose() {
       verifiedSessionCsrf = null;
       stopExpiry();
-      events?.removeEventListener?.('focus', checkExpiry);
-      events?.document?.removeEventListener?.('visibilitychange', checkExpiry);
+      events?.removeEventListener?.('focus', checkSessionEnvironment);
+      events?.document?.removeEventListener?.('visibilitychange', checkSessionEnvironment);
       generation++;
       emit({
         auth: 'disposed',
