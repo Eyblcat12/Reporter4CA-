@@ -37,18 +37,29 @@ def source_pins() -> dict[str, str]:
 
 
 def main() -> int:
-    if sys.argv[1:] not in ([], ["--browser-login"], ["--case-subjects"]):
-        print("Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects]", file=sys.stderr)
+    if sys.argv[1:] not in ([], ["--browser-login"], ["--case-subjects"], ["--evidence-discovery"]):
+        print(
+            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery]",
+            file=sys.stderr,
+        )
         return 2
     browser_login = sys.argv[1:] == ["--browser-login"]
     case_subjects = sys.argv[1:] == ["--case-subjects"]
+    evidence_discovery = sys.argv[1:] == ["--evidence-discovery"]
     selected_module = (
-        "tests.test_malware_analysis_case_subjects_http"
+        "tests.test_malware_analysis_evidence_discovery_http"
+        if evidence_discovery
+        else "tests.test_malware_analysis_case_subjects_http"
         if case_subjects
         else "tests.test_malware_analysis_browser_login_tls"
         if browser_login
         else MODULE
     )
+    selected_modules = [selected_module]
+    if evidence_discovery:
+        # Register the SELECT-only core fixture as well as the signed HTTP lane.
+        # Both require the same explicit owned TLS acknowledgments.
+        selected_modules.append("tests.test_malware_analysis_evidence_discovery")
     if (
         os.environ.get("ANALYSIS_TEST_DB_ACK") != "fixture-only"
         or os.environ.get("ANALYSIS_BOOTSTRAP_TLS_ACK") != "fixture-only"
@@ -87,7 +98,7 @@ def main() -> int:
     before = source_pins()
     started = time.monotonic()
     log = io.StringIO()
-    suite = unittest.defaultTestLoader.loadTestsFromName(selected_module)
+    suite = unittest.defaultTestLoader.loadTestsFromNames(selected_modules)
     expected = suite.countTestCases()
     result = unittest.TextTestRunner(stream=log, verbosity=2).run(suite)
     unchanged = before == source_pins()
@@ -99,12 +110,14 @@ def main() -> int:
         and unchanged
     )
     receipt = {
-        "suite": "case-subjects-tls"
+        "suite": "evidence-discovery-tls"
+        if evidence_discovery
+        else "case-subjects-tls"
         if case_subjects
         else "browser-login-tls"
         if browser_login
         else "installed-bootstrap-tls-composition",
-        "selectors": [selected_module],
+        "selectors": selected_modules,
         "tests": result.testsRun,
         "expected_tests": expected,
         "failures": len(result.failures),
@@ -122,7 +135,9 @@ def main() -> int:
     directory = ROOT / ".verification/malware-analysis"
     directory.mkdir(parents=True, exist_ok=True)
     stem = directory / (
-        "case-subjects-tls-qualification"
+        "evidence-discovery-tls-qualification"
+        if evidence_discovery
+        else "case-subjects-tls-qualification"
         if case_subjects
         else "browser-login-tls-qualification"
         if browser_login
