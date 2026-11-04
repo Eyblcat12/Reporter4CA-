@@ -67,6 +67,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_case_subjects.SubjectModelsTests"
         "tests.test_malware_analysis_evidence_discovery_boundary"
         "tests.test_malware_analysis_evidence_discovery.EvidenceDiscoveryModelsTests"
+        "tests.test_malware_analysis_manual_bases_boundary"
+        "tests.test_malware_analysis_manual_bases.ManualBasesModelsTests"
         "tests.test_malware_analysis_identity_optional_imports"
         "tests.test_malware_analysis_contracts"
         "tests.test_malware_analysis_policy"

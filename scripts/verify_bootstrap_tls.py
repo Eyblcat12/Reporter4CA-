@@ -37,17 +37,26 @@ def source_pins() -> dict[str, str]:
 
 
 def main() -> int:
-    if sys.argv[1:] not in ([], ["--browser-login"], ["--case-subjects"], ["--evidence-discovery"]):
+    if sys.argv[1:] not in (
+        [],
+        ["--browser-login"],
+        ["--case-subjects"],
+        ["--evidence-discovery"],
+        ["--manual-bases"],
+    ):
         print(
-            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery]",
+            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases]",
             file=sys.stderr,
         )
         return 2
     browser_login = sys.argv[1:] == ["--browser-login"]
     case_subjects = sys.argv[1:] == ["--case-subjects"]
     evidence_discovery = sys.argv[1:] == ["--evidence-discovery"]
+    manual_bases = sys.argv[1:] == ["--manual-bases"]
     selected_module = (
-        "tests.test_malware_analysis_evidence_discovery_http"
+        "tests.test_malware_analysis_manual_bases_http"
+        if manual_bases
+        else "tests.test_malware_analysis_evidence_discovery_http"
         if evidence_discovery
         else "tests.test_malware_analysis_case_subjects_http"
         if case_subjects
@@ -56,6 +65,8 @@ def main() -> int:
         else MODULE
     )
     selected_modules = [selected_module]
+    if manual_bases:
+        selected_modules.append("tests.test_malware_analysis_manual_bases")
     if evidence_discovery:
         # Register the SELECT-only core fixture as well as the signed HTTP lane.
         # Both require the same explicit owned TLS acknowledgments.
@@ -110,7 +121,9 @@ def main() -> int:
         and unchanged
     )
     receipt = {
-        "suite": "evidence-discovery-tls"
+        "suite": "manual-bases-tls"
+        if manual_bases
+        else "evidence-discovery-tls"
         if evidence_discovery
         else "case-subjects-tls"
         if case_subjects
@@ -135,7 +148,9 @@ def main() -> int:
     directory = ROOT / ".verification/malware-analysis"
     directory.mkdir(parents=True, exist_ok=True)
     stem = directory / (
-        "evidence-discovery-tls-qualification"
+        "manual-bases-tls-qualification"
+        if manual_bases
+        else "evidence-discovery-tls-qualification"
         if evidence_discovery
         else "case-subjects-tls-qualification"
         if case_subjects
