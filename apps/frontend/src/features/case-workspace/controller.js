@@ -19,6 +19,7 @@ import {
   parseSampleReceipt,
   parseUnitReceipt,
 } from './subject-protocol.js';
+import { parseEvidencePage } from './evidence-protocol.js';
 
 const page = () => ({
   items: [],
@@ -28,6 +29,7 @@ const page = () => ({
   status: 'idle',
   error: '',
 });
+const evidencePage = () => ({ ...page(), selected: null });
 const emptySubjects = () => ({
   samples: page(),
   units: page(),
@@ -54,6 +56,7 @@ export function createWorkspaceController({
     profiles: page(),
     selected: null,
     subjects: emptySubjects(),
+    evidence: evidencePage(),
     subjectPending: null,
     subjectRecovery: 'unknown',
     pending: null,
@@ -63,7 +66,7 @@ export function createWorkspaceController({
     error: '',
   };
   let generation = 0,
-    serial = { cases: 0, profiles: 0, samples: 0, units: 0 },
+    serial = { cases: 0, profiles: 0, samples: 0, units: 0, evidence: 0 },
     caseGeneration = 0,
     locked = false,
     expiryTimer = null;
@@ -92,6 +95,7 @@ export function createWorkspaceController({
     caseGeneration++;
     serial.samples++;
     serial.units++;
+    serial.evidence++;
     return emptySubjects();
   }
   function expired() {
@@ -106,6 +110,7 @@ export function createWorkspaceController({
       profiles: page(),
       selected: null,
       subjects: resetSubjects(),
+      evidence: evidencePage(),
       sending: false,
       message: '',
       error:
@@ -286,6 +291,59 @@ export function createWorkspaceController({
         });
     }
   }
+  async function loadEvidence(after = null, history = []) {
+    if (checkExpiry() || state.auth !== 'ready' || !state.selected) return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      seq = ++serial.evidence;
+    const selectedScope = {
+      workspace_id: state.context.workspace_id,
+      customer_id: state.selected.customer_id,
+      case_id: state.selected.case_id,
+    };
+    emit({ evidence: { ...evidencePage(), after, history, status: 'loading' } });
+    try {
+      const result = parseEvidencePage(
+        await api(
+          `/cases/${selectedScope.case_id}/evidence/custody?limit=25${after ? `&after=${after}` : ''}`,
+          { limit: 1048576 },
+        ),
+        selectedScope,
+      );
+      if (
+        epoch !== generation ||
+        caseEpoch !== caseGeneration ||
+        seq !== serial.evidence ||
+        checkExpiry()
+      )
+        return;
+      if (after && result.items.some((row) => row.evidence_id <= after))
+        throw new Error('Invalid evidence page.');
+      emit({ evidence: { ...result, after, history, status: 'ready', error: '', selected: null } });
+    } catch (error) {
+      if (
+        epoch !== generation ||
+        caseEpoch !== caseGeneration ||
+        seq !== serial.evidence ||
+        checkExpiry()
+      )
+        return;
+      if (error.status === 401) expired();
+      else
+        emit({
+          evidence: {
+            ...evidencePage(),
+            after,
+            history,
+            status: 'error',
+            error:
+              error.status === 403 || error.status === 404
+                ? 'Evidence metadata is unavailable with your current case access.'
+                : 'Unable to load evidence metadata. Retry when the connection is available.',
+          },
+        });
+    }
+  }
   async function sendSubject(pending) {
     if (
       locked ||
@@ -414,6 +472,7 @@ export function createWorkspaceController({
       profiles: page(),
       selected: null,
       subjects: resetSubjects(),
+      evidence: evidencePage(),
       sending: false,
       message: '',
       error: '',
@@ -506,6 +565,7 @@ export function createWorkspaceController({
       profiles: page(),
       selected: null,
       subjects: resetSubjects(),
+      evidence: evidencePage(),
       session: null,
       message: '',
       error: '',
@@ -559,10 +619,16 @@ export function createWorkspaceController({
       emit({
         selected,
         subjects: resetSubjects(),
+        evidence: evidencePage(),
         pending: null,
         message: 'Case creation confirmed. The returned case is selected.',
       });
-      await Promise.all([load('cases'), loadSubjects('samples'), loadSubjects('analysis-units')]);
+      await Promise.all([
+        load('cases'),
+        loadSubjects('samples'),
+        loadSubjects('analysis-units'),
+        loadEvidence(),
+      ]);
     } catch (error) {
       if (epoch !== generation || checkExpiry()) return;
       failure(error, { sending: false });
@@ -600,8 +666,41 @@ export function createWorkspaceController({
     async select(row) {
       if (locked || checkExpiry() || state.auth !== 'ready' || !state.cases.items.includes(row))
         return;
-      emit({ selected: row, subjects: resetSubjects(), message: 'Case selected.', error: '' });
-      await Promise.all([loadSubjects('samples'), loadSubjects('analysis-units')]);
+      emit({
+        selected: row,
+        subjects: resetSubjects(),
+        evidence: evidencePage(),
+        message: 'Case selected.',
+        error: '',
+      });
+      await Promise.all([loadSubjects('samples'), loadSubjects('analysis-units'), loadEvidence()]);
+    },
+    refreshEvidence() {
+      return loadEvidence(state.evidence.after, state.evidence.history);
+    },
+    nextEvidence() {
+      const value = state.evidence;
+      if (value.status === 'ready' && value.next_after)
+        return loadEvidence(value.next_after, [...value.history, value.after].slice(-1000));
+    },
+    previousEvidence() {
+      const value = state.evidence;
+      if (value.status === 'ready' && value.history.length)
+        return loadEvidence(value.history.at(-1), value.history.slice(0, -1));
+    },
+    selectEvidence(row) {
+      if (
+        !checkExpiry() &&
+        state.auth === 'ready' &&
+        state.selected &&
+        state.evidence.status === 'ready' &&
+        state.evidence.items.includes(row)
+      )
+        emit({
+          evidence: { ...state.evidence, selected: row },
+          message: 'Evidence metadata selected.',
+          error: '',
+        });
     },
     refreshSubjects(kind) {
       const value = state.subjects[subjectKey(kind)];
@@ -738,6 +837,7 @@ export function createWorkspaceController({
         profiles: page(),
         selected: null,
         subjects: resetSubjects(),
+        evidence: evidencePage(),
         subjectPending: null,
         subjectRecovery: 'unknown',
         pending: null,
@@ -770,6 +870,18 @@ export function createWorkspaceController({
       events?.removeEventListener?.('focus', checkExpiry);
       events?.document?.removeEventListener?.('visibilitychange', checkExpiry);
       generation++;
+      emit({
+        auth: 'disposed',
+        session: null,
+        cases: page(),
+        profiles: page(),
+        selected: null,
+        subjects: resetSubjects(),
+        evidence: evidencePage(),
+        message: '',
+        error: '',
+        sending: false,
+      });
       listeners.clear();
     },
   };

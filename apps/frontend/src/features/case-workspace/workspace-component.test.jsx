@@ -31,6 +31,15 @@ function setup(selected = null, overrides = {}) {
     pending: null,
     subjectPending: null,
     subjectRecovery: 'ready',
+    evidence: {
+      items: [],
+      next_after: null,
+      after: null,
+      history: [],
+      status: 'ready',
+      error: '',
+      selected: null,
+    },
     subjects: {
       samples: { items: [], status: 'ready', history: [], next_after: null },
       units: { items: [], status: 'ready', history: [], next_after: null },
@@ -63,6 +72,10 @@ function setup(selected = null, overrides = {}) {
     replaySubject: vi.fn(),
     discardSubject: vi.fn(),
     recheckSubjectStorage: vi.fn(),
+    refreshEvidence: vi.fn(),
+    nextEvidence: vi.fn(),
+    previousEvidence: vi.fn(),
+    selectEvidence: vi.fn(),
   };
   const view = render(React.createElement(Workspace, { controller }));
   return {
@@ -245,5 +258,148 @@ describe('parent-owned subject workspace integration', () => {
     expect(
       screen.getByRole('region', { name: 'Subject command awaiting confirmation' }).textContent,
     ).toContain(subjectPending.case_id);
+  });
+});
+
+const evidenceRow = {
+  evidence_id: id(100),
+  capture_id: id(101),
+  artifact_sha256: 'd'.repeat(64),
+  envelope_digest: 'e'.repeat(64),
+  artifact_size_bytes_decimal: '9223372036854775807',
+  media_type: 'text/plain',
+  source_type: 'manual_import',
+  source_name: 'Private case evidence',
+  manual_origin: 'analyst_file',
+  subject_sha256: null,
+  recorded_availability: 'deleted',
+  custody_revision_decimal: '9007199254740993',
+  deletion_epoch_decimal: '1',
+  expires_at: null,
+};
+const evidenceState = (overrides = {}) => ({
+  items: [evidenceRow],
+  next_after: null,
+  after: null,
+  history: [],
+  status: 'ready',
+  error: '',
+  selected: evidenceRow,
+  ...overrides,
+});
+const evidenceButton = () =>
+  screen.getByRole('button', {
+    name: `Inspect evidence metadata ${evidenceRow.evidence_id}: ${evidenceRow.source_name}`,
+  });
+function expectNoWorkspaceMutation(controller) {
+  for (const name of [
+    'create',
+    'registerSample',
+    'createUnit',
+    'replay',
+    'replaySubject',
+    'discardSubject',
+  ]) {
+    expect(controller[name]).not.toHaveBeenCalled();
+  }
+}
+
+describe('parent-owned evidence workspace integration', () => {
+  it('mounts case-wide metadata for the selected case and removes it when selection clears', () => {
+    const { update } = setup(null, { evidence: evidenceState() });
+    expect(screen.queryByRole('region', { name: 'Case evidence' })).toBeNull();
+    update({ selected: row });
+    const panel = screen.getByRole('region', { name: 'Case evidence' });
+    expect(within(panel).getByRole('heading', { name: 'Recorded evidence metadata' })).toBeTruthy();
+    expect(
+      within(panel).getByText(
+        'Case-wide custody metadata. Selecting a record inspects metadata and does not associate it with an analysis unit.',
+      ),
+    ).toBeTruthy();
+    const details = within(panel).getByRole('region', { name: 'Recorded evidence metadata' });
+    expect(within(details).getByText(evidenceRow.artifact_size_bytes_decimal)).toBeTruthy();
+    update({ selected: null });
+    expect(screen.queryByRole('region', { name: 'Case evidence' })).toBeNull();
+    expect(screen.queryByText(evidenceRow.source_name)).toBeNull();
+  });
+  it.each(['case', 'HUMAN'])(
+    'renders cleared/loading parent evidence on a %s transition without retaining old metadata',
+    (transition) => {
+      const { update } = setup(row, { evidence: evidenceState() });
+      expect(
+        within(screen.getByRole('region', { name: 'Recorded evidence metadata' })).getByText(
+          evidenceRow.source_name,
+        ),
+      ).toBeTruthy();
+      update({
+        ...(transition === 'case'
+          ? { selected: { ...row, case_id: id(104), title: 'Other case' } }
+          : { session: { principal_id: id(105) } }),
+        evidence: evidenceState({ items: [], selected: null, status: 'loading' }),
+      });
+      const panel = screen.getByRole('region', { name: 'Case evidence' });
+      expect(within(panel).getByRole('status').textContent).toBe('Loading case evidence…');
+      expect(screen.queryByText(evidenceRow.source_name)).toBeNull();
+      expect(screen.queryByText(evidenceRow.artifact_size_bytes_decimal)).toBeNull();
+      expect(screen.queryByRole('button', { name: /Inspect evidence metadata/ })).toBeNull();
+    },
+  );
+  it.each(['expired', 'signing-out', 'signed-out'])(
+    'hides protected evidence immediately on %s even if a stale snapshot contains rows',
+    (auth) => {
+      const { update } = setup(row, { evidence: evidenceState() });
+      expect(evidenceButton()).toBeTruthy();
+      update({ auth });
+      expect(screen.queryByRole('region', { name: 'Case evidence' })).toBeNull();
+      expect(screen.queryByText(evidenceRow.source_name)).toBeNull();
+      expect(screen.queryByText(evidenceRow.evidence_id)).toBeNull();
+      expect(screen.getByRole('region', { name: 'Workspace session' })).toBeTruthy();
+    },
+  );
+  it('refreshes and inspects metadata alongside completed case/sample/unit drafts without submitting a mutation', () => {
+    const { controller } = setup(row, { evidence: evidenceState({ selected: null }) });
+    fireEvent.change(screen.getByLabelText('Granted customer / profile'), {
+      target: { value: profile.grant_id },
+    });
+    fireEvent.change(screen.getByLabelText('Tên case'), { target: { value: 'Ready case draft' } });
+    fillSubjectDraft();
+    expect(screen.getByRole('button', { name: 'Tạo case', exact: true }).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Register sample' }).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Create analysis unit' }).disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh evidence' }));
+    fireEvent.click(evidenceButton());
+    expect(controller.refreshEvidence).toHaveBeenCalledExactlyOnceWith();
+    expect(controller.selectEvidence).toHaveBeenCalledExactlyOnceWith(evidenceRow);
+    expectNoWorkspaceMutation(controller);
+    expect(screen.getByLabelText('Tên case').value).toBe('Ready case draft');
+    expect(screen.getByLabelText('Sample name (optional)').value).toBe('Private sample draft');
+  });
+  it('preserves both frozen recovery commands while metadata reads remain available', () => {
+    const pending = {
+      body: JSON.stringify({ title: 'Frozen case', profile_id: 'profile', profile_version: 1 }),
+      customer_name: 'Customer',
+      idempotency_key: id(110),
+    };
+    const subjectPending = {
+      case_id: id(111),
+      operation: 'sample',
+      body: '{"sha256":"frozen"}',
+      idempotency_key: id(112),
+    };
+    const before = JSON.stringify({ pending, subjectPending });
+    const { controller } = setup(row, {
+      evidence: evidenceState({ selected: null }),
+      pending,
+      subjectPending,
+      sending: true,
+    });
+    expect(screen.getByRole('button', { name: 'Refresh evidence' }).disabled).toBe(false);
+    expect(evidenceButton().disabled).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh evidence' }));
+    fireEvent.click(evidenceButton());
+    expect(controller.refreshEvidence).toHaveBeenCalledExactlyOnceWith();
+    expect(controller.selectEvidence).toHaveBeenCalledExactlyOnceWith(evidenceRow);
+    expect(JSON.stringify({ pending, subjectPending })).toBe(before);
+    expectNoWorkspaceMutation(controller);
   });
 });

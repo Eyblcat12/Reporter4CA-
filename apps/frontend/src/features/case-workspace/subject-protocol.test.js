@@ -166,3 +166,30 @@ describe('subject mutation and recovery', () => {
     });
   });
 });
+
+it('rejects final line terminators in subject digest and exact decimal size', () => {
+  const scope = {
+    workspace_id: '00000000-0000-0000-0000-000000000001',
+    customer_id: '00000000-0000-0000-0000-000000000002',
+    case_id: '00000000-0000-0000-0000-000000000003',
+  };
+  const row = {
+    sample_id: '00000000-0000-0000-0000-000000000004',
+    sha256: 'a'.repeat(64),
+    size_bytes_decimal: '1',
+    name: null,
+    identity_status: 'user_asserted',
+  };
+  for (const suffix of ['\n', '\r', '\u2028', '\u2029']) {
+    for (const key of ['sha256', 'size_bytes_decimal']) {
+      const body = {
+        contract_version: 'case-subject-page-v1',
+        scope,
+        kind: 'samples',
+        items: [{ ...row, [key]: row[key] + suffix }],
+        next_after: null,
+      };
+      expect(() => parseSubjectPage(body, 'samples', scope)).toThrow();
+    }
+  }
+});

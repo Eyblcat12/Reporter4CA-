@@ -41,6 +41,8 @@ def main():
     from core.malware_analysis.http_boundary.config import HTTPBoundaryConfig
     from core.malware_analysis.http_boundary.dependencies import (
         CaseCreationHTTPDependencies,
+        EvidenceHTTPDependencies,
+        ManualEvidenceHTTPDependencies,
         WorkspaceDiscoveryHTTPDependencies,
     )
     from core.malware_analysis.http_boundary.workspace_ui import parse_workspace_ui
@@ -79,6 +81,7 @@ def main():
         Path(__file__).resolve(),
         ROOT / "apps/frontend/scripts/verify-workspace-browser.mjs",
         ROOT / "tests/test_malware_analysis_bootstrap_connections_tls.py",
+        ROOT / "tests/test_malware_analysis_evidence_discovery.py",
     ]
 
     def pins():
@@ -89,7 +92,11 @@ def main():
 
     before = pins()
     args.artifacts.mkdir(parents=True)
-    fixture_type = fixture.InstalledBootstrapTLSPostgresTests
+    from core.malware_analysis.evidence.store import ScopedEvidenceStore
+
+    from tests import test_malware_analysis_evidence_discovery as evidence_fixture
+
+    fixture_type = evidence_fixture.EvidenceDiscoveryPostgresTests
     holder = None
     cleanups = unittest.TestCase()
     server = thread = listener = None
@@ -98,8 +105,8 @@ def main():
     error = None
     try:
         fixture_type.setUpClass()
-        roles = fixture_type.role_names
-        holder = fixture_type()
+        roles = fixture.InstalledBootstrapTLSPostgresTests.role_names
+        holder = fixture.InstalledBootstrapTLSPostgresTests()
         holder.addCleanup = cleanups.addCleanup
         holder.setUp()
         listener = socket.socket()
@@ -123,6 +130,7 @@ def main():
                 args.ui_manifest.parent / relative
             ).read_bytes(),
         )
+        evidence_store = ScopedEvidenceStore(holder.fixture.root / "browser-inert-evidence")
         app = create_app(
             config=boundary,
             connection_provider=holder.host.provider,
@@ -130,6 +138,9 @@ def main():
             workspace_login_enabled=True,
             case_intake_enabled=True,
             case_subjects_enabled=True,
+            evidence_discovery_enabled=True,
+            evidence_dependencies=EvidenceHTTPDependencies(evidence_store),
+            manual_evidence_dependencies=ManualEvidenceHTTPDependencies(evidence_store),
             workspace_ui=ui,
             case_creation_dependencies=CaseCreationHTTPDependencies(holder.host.case_creator),
             workspace_discovery_dependencies=WorkspaceDiscoveryHTTPDependencies(
@@ -263,11 +274,9 @@ def main():
             if (
                 result["sample_count"] != 1
                 or result["analysis_unit_count"] != 1
-                or result["evidence_count"] != 0
+                or result["evidence_count"] != 1
             ):
-                raise RuntimeError(
-                    "One asserted sample and explicit unit, no fabricated evidence required"
-                )
+                raise RuntimeError("One asserted sample/unit and one actual inert capture required")
 
     except Exception as caught:
         error = type(caught).__name__
@@ -311,7 +320,7 @@ def main():
         if not cleanups.doCleanups():
             error = "FixtureCleanupFailed"
         fixture_type.doClassCleanups()
-        if fixture_type.tearDown_exceptions:
+        if fixture.InstalledBootstrapTLSPostgresTests.tearDown_exceptions:
             error = "FixtureClassCleanupFailed"
     if error:
         print(json.dumps({"passed": False, "error_type": error, "mvp_ready": False}))

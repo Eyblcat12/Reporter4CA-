@@ -28,7 +28,7 @@ try {
     commands = [],
     allCsp = [];
   const subjectCommands = { samples: [], 'analysis-units': [] };
-  let sampleId, unitId;
+  let sampleId, unitId, caseReceipt;
   page.on('pageerror', (error) => errors.push(error.message));
   await page.exposeFunction('__reportWorkspaceCsp', (directive) => allCsp.push(directive));
   await page.addInitScript(() => {
@@ -76,6 +76,7 @@ try {
         headers: { ...request.headers(), host: base.host },
       });
       assert.equal(response.status(), 201);
+      if (!subjectMatch) caseReceipt = await response.json();
       if (subjectMatch) {
         const receipt = await response.json();
         if (subjectMatch[1] === 'samples') {
@@ -149,7 +150,60 @@ try {
     await page.evaluate(() => sessionStorage.getItem('report-subject-pending-v1')),
     null,
   );
-  // A fresh controller must discover persisted subjects from their scoped read pages.
+  // Explicit qualification fixture capture: this known synthetic source policy is
+  // not an operator source-choice UI and grants nothing for a real source.
+  assert.ok(caseReceipt.sources.length > 0);
+  const inertCapture = await page.evaluate(
+    async ({ caseId, policyId }) => {
+      const csrf = document.cookie
+        .split(';')
+        .map((part) => part.trim())
+        .find((part) => part.startsWith('__Host-analysis_csrf='))
+        ?.split('=')[1];
+      if (!csrf) throw new Error('Missing synthetic fixture CSRF');
+      const response = await fetch(`/cases/${caseId}/evidence/manual-imports`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'error',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          'X-Request-ID': crypto.randomUUID(),
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify({
+          metadata: {
+            source_name: 'Synthetic retained browser evidence',
+            origin: 'analyst_file',
+            import_label: 'Owned benign qualification fixture',
+            original_source_name: null,
+            subject_sha256: null,
+            rights_policy_ref: { policy_id: policyId, version: 1 },
+            attribution: null,
+          },
+          media_type: 'text/plain',
+          body_base64: btoa('Synthetic inert browser evidence bytes'),
+        }),
+      });
+      if (response.status !== 200) throw new Error('Synthetic fixture capture failed');
+      return await response.json();
+    },
+    { caseId: caseReceipt.case_id, policyId: caseReceipt.sources[0].policy_id },
+  );
+  assert.equal(inertCapture.availability, 'available');
+  await page.getByRole('button', { name: 'Refresh evidence', exact: true }).click();
+  await page
+    .getByRole('button', {
+      name: new RegExp(`^Inspect evidence metadata ${inertCapture.evidence_id}:`),
+    })
+    .click();
+  await page
+    .getByRole('region', { name: 'Recorded evidence metadata', exact: true })
+    .getByText(inertCapture.artifact_sha256, { exact: true })
+    .waitFor();
+  // A fresh controller must discover persisted subjects and evidence from scoped GET pages.
+
   await page.reload({ waitUntil: 'networkidle' });
   await listedCase.click();
   await page.getByRole('button', { name: `Select sample ${sampleId}`, exact: true }).click();
@@ -161,6 +215,16 @@ try {
     await selectedUnit.getByText('Confirmed by server receipt', { exact: true }).count(),
     0,
   );
+  const evidence = page.getByRole('region', { name: 'Case evidence', exact: true });
+  await evidence
+    .getByRole('button', {
+      name: new RegExp(`^Inspect evidence metadata ${inertCapture.evidence_id}:`),
+    })
+    .click();
+  const metadata = page.getByRole('region', { name: 'Recorded evidence metadata', exact: true });
+  await metadata.getByText(inertCapture.artifact_sha256, { exact: true }).waitFor();
+  await metadata.getByText('Synthetic retained browser evidence', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.length), 0);
   await page.screenshot({
     path: path.join(input.artifacts, 'workspace-light.png'),
     fullPage: true,
@@ -169,6 +233,22 @@ try {
   await page.screenshot({ path: path.join(input.artifacts, 'workspace-dark.png'), fullPage: true });
   assert.deepEqual(await page.evaluate(() => window.__workspaceCsp), []);
   assert.deepEqual(errors, []);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const inspectEvidence = evidence.getByRole('button', {
+    name: new RegExp(`^Inspect evidence metadata ${inertCapture.evidence_id}:`),
+  });
+  await inspectEvidence.focus();
+  assert.equal(await inspectEvidence.evaluate((node) => node === document.activeElement), true);
+  await inspectEvidence.press('Enter');
+  await metadata.getByText(inertCapture.artifact_sha256, { exact: true }).waitFor();
+  await metadata.scrollIntoViewIfNeeded();
+  assert.equal(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= document.documentElement.clientWidth,
+    ),
+    true,
+  );
+  await page.screenshot({ path: path.join(input.artifacts, 'workspace-evidence-narrow.png') });
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   await page.getByText('Signed out. Pending recovery was cleared.', { exact: true }).waitFor();
   const sessionStatus = await page.evaluate(
@@ -193,6 +273,7 @@ try {
     await page.evaluate(() => sessionStorage.getItem('report-subject-pending-v1')),
     null,
   );
+  assert.equal(await page.getByRole('region', { name: 'Case evidence', exact: true }).count(), 0);
   const finalCsp = await page.evaluate(() => window.__workspaceCsp);
   assert.deepEqual(finalCsp, []);
   assert.deepEqual(allCsp, []);
@@ -211,6 +292,11 @@ try {
     unit_post_attempts: subjectCommands['analysis-units'].length,
     explicit_unit_creation_only: true,
     refreshed_subject_pages_selected: true,
+    actual_inert_fixture_capture: true,
+    refreshed_custody_metadata_selected: true,
+    no_evidence_session_storage: true,
+    evidence_keyboard_selection: true,
+    narrow_viewport_document_overflow: false,
     logout_session_status: sessionStatus,
     signed_callback_workspace_navigation: true,
     logout_cleared_visible_case: true,

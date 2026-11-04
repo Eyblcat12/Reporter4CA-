@@ -89,6 +89,13 @@ function harness(options = {}) {
     if (path.startsWith('/workspace/cases')) return response(page('cases', cases));
     if (path.startsWith('/workspace/case-start-profiles'))
       return response(page('profiles', [profile]));
+    if (path.includes('/evidence/custody'))
+      return response({
+        contract_version: 'case-evidence-custody-page-v1',
+        scope: { workspace_id: id(3), customer_id: id(2), case_id: path.split('/')[2] },
+        items: [],
+        next_after: null,
+      });
     if (path.includes('/subjects/')) {
       const m = /^\/cases\/([^/]+)\/subjects\/(samples|analysis-units)/.exec(path);
       return response(subjectPage(m[1], m[2], m[2] === 'samples' ? [sample] : []));
@@ -506,15 +513,28 @@ describe('in-flight lock and delayed failures', () => {
     const waits = [];
     h.handle((path, init) => {
       if (path === '/cases' && init.method === 'POST') return caseReceipt(init);
-      if (path.startsWith('/workspace/cases') || path.includes('/subjects/'))
+      if (
+        path.startsWith('/workspace/cases') ||
+        path.includes('/subjects/') ||
+        path.includes('/evidence/custody')
+      )
         return new Promise((resolve) => waits.push({ path, resolve }));
       return undefined;
     });
     const creation = h.controller.create(h.controller.getSnapshot().profiles.items[0], 'New case');
-    await vi.waitFor(() => expect(waits).toHaveLength(3));
+    await vi.waitFor(() => expect(waits).toHaveLength(4));
     expect(h.controller.getSnapshot().sending).toBe(true);
     for (const entry of waits) {
       if (entry.path.startsWith('/workspace/cases')) entry.resolve(response(page('cases', cases)));
+      else if (entry.path.includes('/evidence/custody'))
+        entry.resolve(
+          response({
+            contract_version: 'case-evidence-custody-page-v1',
+            scope: { workspace_id: id(3), customer_id: id(2), case_id: id(44) },
+            items: [],
+            next_after: null,
+          }),
+        );
       else {
         const kind = entry.path.includes('/subjects/samples') ? 'samples' : 'analysis-units';
         entry.resolve(response(subjectPage(id(44), kind, [])));

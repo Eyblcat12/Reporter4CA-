@@ -2,9 +2,14 @@ const encoder = new TextEncoder();
 export const bytes = (value) => encoder.encode(value).length;
 export const STORAGE_KEY = 'report-workspace-pending-v1';
 export const uuid = (v) =>
-  typeof v === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
-const identifier = (v) => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
-const digest = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v);
+  typeof v === 'string' &&
+  v.length === 36 &&
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
+const identifier = (v) =>
+  typeof v === 'string' &&
+  !/[^A-Za-z0-9_.:-]/.test(v) &&
+  /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(v);
+const digest = (v) => typeof v === 'string' && v.length === 64 && /^[0-9a-f]{64}$/.test(v);
 const revision = (v) => Number.isSafeInteger(v) && v >= 1;
 export const text = (v, max = 2048) =>
   typeof v === 'string' &&

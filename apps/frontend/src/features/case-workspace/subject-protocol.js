@@ -6,7 +6,8 @@ const MAX_INT64 = '9223372036854775807';
 const need = (condition) => {
   if (!condition) throw new Error('Invalid subject response or command.');
 };
-const digest = (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const digest = (value) =>
+  typeof value === 'string' && value.length === 64 && /^[0-9a-f]{64}$/.test(value);
 const scalar = (value) =>
   !Array.from(value).some((c) => {
     const n = c.codePointAt(0);
@@ -26,6 +27,7 @@ function decimalValid(value) {
   return (
     value === null ||
     (typeof value === 'string' &&
+      !/[^0-9]/.test(value) &&
       /^(?:0|[1-9][0-9]{0,18})$/.test(value) &&
       (value.length < MAX_INT64.length ||
         (value.length === MAX_INT64.length && value <= MAX_INT64)))

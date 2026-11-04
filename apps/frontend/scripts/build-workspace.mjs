@@ -26,6 +26,8 @@ const sourcePaths = [
     'controller.js',
     'subject-protocol.js',
     'SubjectPanel.jsx',
+    'evidence-protocol.js',
+    'EvidencePanel.jsx',
   ].map((name) => `src/features/case-workspace/${name}`),
 ].sort();
 const inventory = async (base, names) =>

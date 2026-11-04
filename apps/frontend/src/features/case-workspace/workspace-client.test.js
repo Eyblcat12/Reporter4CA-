@@ -1,5 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
-import { strictJSON, closed, makeAPI, authorizationURL, STORAGE_KEY } from './protocol.js';
+import {
+  strictJSON,
+  closed,
+  makeAPI,
+  authorizationURL,
+  STORAGE_KEY,
+  uuid,
+  parsePage,
+} from './protocol.js';
 import { createWorkspaceController } from './controller.js';
 const id = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
 const profile = {
@@ -440,4 +448,22 @@ describe('additional recovery regressions', () => {
     expect(h.fetcher.mock.calls.filter(([p]) => p === '/cases')).toHaveLength(1);
     expect(h.controller.getSnapshot().pending).toBeTruthy();
   });
+});
+
+it('does not accept line terminators in canonical UUID, profile ID or digest fields', () => {
+  for (const suffix of ['\n', '\r', '\u2028', '\u2029']) {
+    expect(uuid(id(5) + suffix)).toBe(false);
+    expect(() =>
+      parsePage(
+        page('profiles', [{ ...profile, profile_id: profile.profile_id + suffix }]),
+        'profiles',
+      ),
+    ).toThrow();
+    expect(() =>
+      parsePage(
+        page('profiles', [{ ...profile, profile_digest: profile.profile_digest + suffix }]),
+        'profiles',
+      ),
+    ).toThrow();
+  }
 });

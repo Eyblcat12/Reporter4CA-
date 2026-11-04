@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { strictJSON } from './protocol.js';
 import { SubjectPanel } from './SubjectPanel.jsx';
+import { EvidencePanel } from './EvidencePanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -306,8 +307,8 @@ function WorkspaceView({ controller, state }) {
                       )}
                     </dl>
                     <p>
-                      Register or select a subject below. Evidence, review and reporting follow in
-                      the next workspace step.
+                      Register or select a subject and inspect case evidence below. Review and
+                      reporting follow in the next workspace step.
                     </p>
                   </>
                 ) : (
@@ -317,6 +318,13 @@ function WorkspaceView({ controller, state }) {
               {state.selected && (
                 <SubjectPanel
                   key={`${state.session?.principal_id}:${state.selected.case_id}`}
+                  controller={controller}
+                  state={state}
+                />
+              )}
+              {state.selected && (
+                <EvidencePanel
+                  key={`evidence:${state.session?.principal_id}:${state.selected.case_id}`}
                   controller={controller}
                   state={state}
                 />
