@@ -44,9 +44,10 @@ def main() -> int:
         ["--evidence-discovery"],
         ["--manual-bases"],
         ["--reviewed-manual"],
+        ["--draft-index"],
     ):
         print(
-            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases|--reviewed-manual]",
+            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases|--reviewed-manual|--draft-index]",
             file=sys.stderr,
         )
         return 2
@@ -55,8 +56,11 @@ def main() -> int:
     evidence_discovery = sys.argv[1:] == ["--evidence-discovery"]
     manual_bases = sys.argv[1:] == ["--manual-bases"]
     reviewed_manual = sys.argv[1:] == ["--reviewed-manual"]
+    draft_index = sys.argv[1:] == ["--draft-index"]
     selected_module = (
-        "tests.test_malware_analysis_reviewed_manual_http"
+        "tests.test_malware_analysis_draft_discovery_http"
+        if draft_index
+        else "tests.test_malware_analysis_reviewed_manual_http"
         if reviewed_manual
         else "tests.test_malware_analysis_manual_bases_http"
         if manual_bases
@@ -69,6 +73,8 @@ def main() -> int:
         else MODULE
     )
     selected_modules = [selected_module]
+    if draft_index:
+        selected_modules.append("tests.test_malware_analysis_draft_discovery")
     if reviewed_manual:
         selected_modules.append("tests.test_malware_analysis_reviewed_manual_capture")
     if manual_bases:
@@ -127,7 +133,9 @@ def main() -> int:
         and unchanged
     )
     receipt = {
-        "suite": "reviewed-manual-tls"
+        "suite": "draft-index-tls"
+        if draft_index
+        else "reviewed-manual-tls"
         if reviewed_manual
         else "manual-bases-tls"
         if manual_bases
@@ -156,7 +164,9 @@ def main() -> int:
     directory = ROOT / ".verification/malware-analysis"
     directory.mkdir(parents=True, exist_ok=True)
     stem = directory / (
-        "reviewed-manual-tls-qualification"
+        "draft-index-tls-qualification"
+        if draft_index
+        else "reviewed-manual-tls-qualification"
         if reviewed_manual
         else "manual-bases-tls-qualification"
         if manual_bases
