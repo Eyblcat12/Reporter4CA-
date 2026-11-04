@@ -348,3 +348,23 @@ footer {
     scroll-behavior: auto !important;
   }
 }
+
+/* Draft provenance contains nested field groups; keep their text readable at reflow. */
+.draft-panel table {
+  min-width: 700px;
+}
+.draft-panel ol {
+  padding-inline-start: 20px;
+}
+@media (max-width: 760px) {
+  .draft-panel dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .draft-panel dt:not(:first-child) {
+    margin-top: 8px;
+  }
+  .draft-panel dd {
+    min-width: 0;
+  }
+}

@@ -1,0 +1,604 @@
+import { createHash, webcrypto } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createWorkspaceController } from './controller.js';
+
+const id = (n) => `00000000-0000-0000-0000-${String(n).padStart(12, '0')}`;
+const workspace = id(3),
+  customer = id(2);
+const cases = [10, 11].map((n) => ({
+  case_id: id(n),
+  customer_id: customer,
+  customer_name: 'Customer',
+  title: `Case ${n}`,
+  state: 'open',
+}));
+const source = JSON.parse(
+  readFileSync('../../tests/fixtures/malware_analysis/draft_content_v1.json', 'utf8'),
+);
+function canonical(value) {
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'string') return JSON.stringify(value.normalize('NFC'));
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object')
+    return `{${Object.keys(value)
+      .sort()
+      .map((k) => `${canonical(k)}:${canonical(value[k])}`)
+      .join(',')}}`;
+  return JSON.stringify(value);
+}
+const sha256 = (value) => createHash('sha256').update(canonical(value)).digest('hex');
+const exactJSON = (value) =>
+  JSON.stringify(value, (_, item) => (typeof item === 'bigint' ? `$int64:${item}` : item)).replace(
+    /"\$int64:([0-9]+)"/g,
+    '$1',
+  );
+function fixture(n = 30, caseId = id(10)) {
+  const content = structuredClone(source);
+  Object.assign(content, {
+    workspace_id: workspace,
+    customer_id: customer,
+    case_id: caseId,
+    analysis_unit_id: id(50),
+    primary_sample_id: id(51),
+  });
+  content.citations.forEach((citation) =>
+    Object.assign(citation, { workspace_id: workspace, customer_id: customer, case_id: caseId }),
+  );
+  content.summary.text = `Private draft ${n} narrative`;
+  const draft_digest = sha256(content),
+    evidence_set_digest = sha256([...content.citations].sort((a, b) => a.id.localeCompare(b.id)));
+  const row = {
+    draft_id: id(n),
+    analysis_unit_id: id(50),
+    analysis_revision_decimal: '1',
+    draft_digest,
+    evidence_set_digest,
+    recorded_state: 'proposed',
+    created_at: '2027-01-01T00:00:00Z',
+  };
+  const metadata = {
+    draft_id: id(n),
+    analysis_revision: 1,
+    draft_digest,
+    evidence_set_digest,
+    state: 'proposed',
+  };
+  const view = {
+    ...metadata,
+    content,
+    author_principal_id: id(5),
+    contributor_principal_ids: [id(5)],
+    created_at: row.created_at,
+  };
+  return { row, metadata, view };
+}
+const page = (
+  caseId,
+  items = [fixture(30, caseId).row, fixture(31, caseId).row],
+  next_after = null,
+) => ({
+  contract_version: 'case-draft-index-page-v1',
+  scope: { workspace_id: workspace, customer_id: customer, case_id: caseId },
+  items,
+  next_after,
+});
+function response(data, status = 200, raw) {
+  const parts =
+    raw instanceof Uint8Array ? [raw] : [new TextEncoder().encode(raw ?? JSON.stringify(data))];
+  let index = 0;
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: new Headers({ 'content-type': 'application/json' }),
+    body: {
+      cancel: vi.fn(),
+      getReader: () => ({
+        read: async () =>
+          index < parts.length ? { done: false, value: parts[index++] } : { done: true },
+        releaseLock: vi.fn(),
+      }),
+    },
+  };
+}
+const active = [];
+beforeEach(() => vi.stubGlobal('crypto', webcrypto));
+afterEach(() => {
+  active.splice(0).forEach((c) => c.dispose());
+  vi.unstubAllGlobals();
+});
+function harness() {
+  const data = new Map(),
+    storage = {
+      getItem: vi.fn((k) => data.get(k) ?? null),
+      setItem: vi.fn((k, v) => data.set(k, v)),
+      removeItem: vi.fn((k) => data.delete(k)),
+    };
+  let handler,
+    person = id(5),
+    csrf = 'a'.repeat(43),
+    clock = Date.parse('2027-01-01T00:00:00Z');
+  const fetcher = vi.fn(async (path, init) => {
+    if (handler) {
+      const result = handler(path, init);
+      if (result !== undefined) return result;
+    }
+    if (path === '/workspace/context')
+      return response({
+        contract_version: 'report-workspace-ui-context-v1',
+        workspace_id: workspace,
+      });
+    if (path === '/session')
+      return response({
+        principal_id: person,
+        session_id: id(4),
+        generation: 1,
+        authenticated_until: '2028-01-01T00:00:00Z',
+      });
+    if (path.startsWith('/workspace/'))
+      return response({
+        contract_version: 'case-workspace-page-v1',
+        kind: path.includes('case-start-profiles') ? 'profiles' : 'cases',
+        items: path.includes('case-start-profiles') ? [] : cases,
+        next_after: null,
+      });
+    const caseId = path.split('/')[2],
+      scope = { workspace_id: workspace, customer_id: customer, case_id: caseId };
+    if (path.includes('/drafts/index')) return response(page(caseId));
+    const detail = new RegExp(`^/cases/([^/]+)/drafts/([^/]+)(/metadata)?$`).exec(path);
+    if (detail) {
+      const f = fixture(Number(detail[2].slice(-12)), detail[1]);
+      return response(detail[3] ? f.metadata : f.view);
+    }
+    if (path.includes('/subjects/'))
+      return response({
+        contract_version: 'case-subject-page-v1',
+        scope,
+        kind: path.includes('/samples') ? 'samples' : 'analysis-units',
+        items: [],
+        next_after: null,
+      });
+    if (path.includes('/evidence/custody'))
+      return response({
+        contract_version: 'case-evidence-custody-page-v1',
+        scope,
+        items: [],
+        next_after: null,
+      });
+    if (path.includes('/evidence/manual-bases'))
+      return response({
+        contract_version: 'case-manual-bases-page-v1',
+        scope,
+        items: [],
+        next_after: null,
+      });
+    if (path === '/session/logout') return response(null, 204);
+    throw Error(`Unexpected request ${path}`);
+  });
+  const controller = createWorkspaceController({
+    fetcher,
+    storage,
+    origin: 'https://workspace.test',
+    cookie: () => `__Host-analysis_csrf=${csrf}`,
+    now: () => clock,
+    events: null,
+  });
+  active.push(controller);
+  return {
+    controller,
+    fetcher,
+    storage,
+    data,
+    handle: (fn) => {
+      handler = fn;
+    },
+    setPerson: (p) => {
+      person = p;
+    },
+    setCsrf: (v) => {
+      csrf = v;
+    },
+    setTime: (v) => {
+      clock = v;
+    },
+  };
+}
+async function selected(h, index = 0) {
+  await h.controller.connect();
+  await h.controller.select(h.controller.getSnapshot().cases.items[index]);
+}
+const details = (h) =>
+  h.fetcher.mock.calls.filter(([p]) => /\/drafts\/[0-9a-f-]{36}(?:\/metadata)?$/.test(p));
+const contentCalls = (h) => details(h).filter(([p]) => !p.endsWith('/metadata'));
+const currentRow = (h, index = 0) => h.controller.getSnapshot().drafts.items[index];
+async function open(h, index = 0) {
+  await h.controller.selectDraft(currentRow(h, index));
+  await h.controller.openDraftContent();
+}
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+describe('recorded drafts and explicit guarded reads', () => {
+  it('loads the recorded index on case selection without auto-selecting or fetching any draft body', async () => {
+    const h = harness();
+    await h.controller.connect();
+    expect(h.fetcher.mock.calls.some(([p]) => p.includes('/drafts/'))).toBe(false);
+    await h.controller.select(h.controller.getSnapshot().cases.items[0]);
+    expect(h.controller.getSnapshot().drafts.items).toHaveLength(2);
+    expect(h.controller.getSnapshot().drafts.selected).toBeNull();
+    expect(h.controller.getSnapshot().draftDetail).toMatchObject({
+      status: 'idle',
+      mode: null,
+      value: null,
+    });
+    expect(details(h)).toHaveLength(0);
+  });
+
+  it('requires actual ready-page row identity, fetches only metadata on selection and opens content only explicitly', async () => {
+    const h = harness();
+    await selected(h);
+    await h.controller.selectDraft({ ...currentRow(h) });
+    expect(details(h)).toHaveLength(0);
+    const row = currentRow(h);
+    await h.controller.selectDraft(row);
+    expect(h.controller.getSnapshot().drafts.selected).toBe(row);
+    expect(h.controller.getSnapshot().draftDetail).toMatchObject({
+      status: 'ready',
+      mode: 'metadata',
+      value: { draft_id: row.draft_id, analysis_revision_decimal: '1' },
+    });
+    expect(contentCalls(h)).toHaveLength(0);
+    await h.controller.openDraftContent();
+    expect(h.controller.getSnapshot().draftDetail).toMatchObject({
+      status: 'ready',
+      mode: 'content',
+    });
+    expect(h.controller.getSnapshot().draftDetail.value.content.summary.text).toBe(
+      'Private draft 30 narrative',
+    );
+    expect(contentCalls(h)).toHaveLength(1);
+  });
+
+  it.each(['scope', 'order', 'duplicate', 'oversize', 'unknown'])(
+    'rejects malformed %s pages instead of retaining private prior content',
+    async (variant) => {
+      const h = harness();
+      await selected(h);
+      await open(h);
+      const malformed = page(id(10));
+      if (variant === 'scope') malformed.scope.case_id = id(11);
+      if (variant === 'order') malformed.items.reverse();
+      if (variant === 'duplicate') malformed.items.push(malformed.items[0]);
+      if (variant === 'oversize')
+        malformed.items = Array.from({ length: 26 }, (_, i) => fixture(i + 30).row);
+      if (variant === 'unknown') malformed.can_approve = true;
+      h.handle((p) => (p.includes('/drafts/index') ? response(malformed) : undefined));
+      await h.controller.refreshDrafts();
+      expect(h.controller.getSnapshot().drafts).toMatchObject({
+        status: 'error',
+        items: [],
+        selected: null,
+      });
+      expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+    },
+  );
+
+  it('pages forward/back with UUID boundaries and refuses a stale row at or before after', async () => {
+    const h = harness();
+    h.handle((p) =>
+      p.includes('/drafts/index')
+        ? response(
+            p.includes('&after=')
+              ? page(id(10), [fixture(31).row])
+              : page(id(10), [fixture(30).row], id(30)),
+          )
+        : undefined,
+    );
+    await selected(h);
+    await h.controller.selectDraft(currentRow(h));
+    await h.controller.nextDrafts();
+    expect(h.controller.getSnapshot().drafts.after).toBe(id(30));
+    expect(currentRow(h).draft_id).toBe(id(31));
+    expect(h.controller.getSnapshot().drafts.selected).toBeNull();
+    expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+    await h.controller.previousDrafts();
+    expect(currentRow(h).draft_id).toBe(id(30));
+    h.handle((p) =>
+      p.includes('/drafts/index') ? response(page(id(10), [fixture(30).row])) : undefined,
+    );
+    await h.controller.nextDrafts();
+    expect(h.controller.getSnapshot().drafts.status).toBe('error');
+    expect(h.controller.getSnapshot().drafts.items).toEqual([]);
+  });
+
+  it('ignores delayed case A index after selecting case B', async () => {
+    const h = harness(),
+      wait = deferred();
+    await h.controller.connect();
+    h.handle((p) => (p.startsWith(`/cases/${id(10)}/drafts/index`) ? wait.promise : undefined));
+    const old = h.controller.select(h.controller.getSnapshot().cases.items[0]);
+    await h.controller.select(h.controller.getSnapshot().cases.items[1]);
+    wait.resolve(response(page(id(10))));
+    await old;
+    expect(h.controller.getSnapshot().selected.case_id).toBe(id(11));
+    expect(h.controller.getSnapshot().drafts.items[0]).toEqual(fixture(30, id(11)).row);
+    expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+  });
+
+  it('preserves the newer refresh when an older index request completes last', async () => {
+    const h = harness(),
+      wait = deferred();
+    await selected(h);
+    let old = true;
+    h.handle((p) => {
+      if (!p.includes('/drafts/index')) return undefined;
+      if (old) {
+        old = false;
+        return wait.promise;
+      }
+      return response(page(id(10), [fixture(32).row]));
+    });
+    const pending = h.controller.refreshDrafts();
+    await h.controller.refreshDrafts();
+    wait.resolve(response(page(id(10))));
+    await pending;
+    expect(currentRow(h).draft_id).toBe(id(32));
+  });
+
+  it('rejects prior-page row selection after refresh and ignores its late metadata', async () => {
+    const h = harness(),
+      wait = deferred();
+    await selected(h);
+    const prior = currentRow(h);
+    h.handle((p) => (p.endsWith(`/${id(30)}/metadata`) ? wait.promise : undefined));
+    const pending = h.controller.selectDraft(prior);
+    await h.controller.refreshDrafts();
+    await h.controller.selectDraft(prior);
+    wait.resolve(response(fixture().metadata));
+    await pending;
+    expect(h.controller.getSnapshot().drafts.selected).toBeNull();
+    expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+    expect(details(h)).toHaveLength(1);
+  });
+
+  it('keeps B metadata when A selection completes late', async () => {
+    const h = harness(),
+      wait = deferred();
+    await selected(h);
+    h.handle((p) => (p.endsWith(`/${id(30)}/metadata`) ? wait.promise : undefined));
+    const pending = h.controller.selectDraft(currentRow(h));
+    await h.controller.selectDraft(currentRow(h, 1));
+    wait.resolve(response(fixture().metadata));
+    await pending;
+    expect(h.controller.getSnapshot().drafts.selected.draft_id).toBe(id(31));
+    expect(h.controller.getSnapshot().draftDetail.value.draft_id).toBe(id(31));
+  });
+
+  it.each(['metadata', 'close', 'refresh', 'case'])(
+    'invalidates delayed content when %s replaces its view',
+    async (action) => {
+      const h = harness(),
+        wait = deferred();
+      await selected(h);
+      await h.controller.selectDraft(currentRow(h));
+      h.handle((p) => (p === `/cases/${id(10)}/drafts/${id(30)}` ? wait.promise : undefined));
+      const pending = h.controller.openDraftContent();
+      if (action === 'metadata') await h.controller.refreshDraftMetadata();
+      if (action === 'close') h.controller.closeDraftContent();
+      if (action === 'refresh') await h.controller.refreshDrafts();
+      if (action === 'case') await h.controller.select(h.controller.getSnapshot().cases.items[1]);
+      wait.resolve(response(fixture().view));
+      await pending;
+      expect(h.controller.getSnapshot().draftDetail.mode).not.toBe('content');
+      expect(JSON.stringify(h.controller.getSnapshot())).not.toContain(
+        'Private draft 30 narrative',
+      );
+      if (action === 'metadata')
+        expect(h.controller.getSnapshot().draftDetail.value.draft_id).toBe(id(30));
+      if (action === 'close')
+        expect(h.controller.getSnapshot().drafts.selected.draft_id).toBe(id(30));
+    },
+  );
+
+  it('content denial clears old narrative and preserves only the recorded selected row', async () => {
+    const h = harness();
+    await selected(h);
+    await open(h);
+    const recorded = h.controller.getSnapshot().drafts.selected;
+    h.handle((p) => (p === `/cases/${id(10)}/drafts/${id(30)}` ? response({}, 403) : undefined));
+    await h.controller.openDraftContent();
+    expect(h.controller.getSnapshot().drafts.selected).toBe(recorded);
+    expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+    expect(h.controller.getSnapshot().draftDetail.status).toBe('unavailable');
+    expect(JSON.stringify(h.controller.getSnapshot())).not.toContain('Private draft 30 narrative');
+    expect(h.controller.getSnapshot().draftDetail.error).not.toMatch(/benign|approved|safe file/i);
+    await h.controller.refreshDraftMetadata();
+    expect(h.controller.getSnapshot().draftDetail).toMatchObject({
+      status: 'ready',
+      mode: 'metadata',
+    });
+  });
+
+  it.each(['expiry', '401', 'logout', 'dispose', 'reconnect', 'person', 'cookie'])(
+    'clears private details across %s and rejects delayed reads',
+    async (action) => {
+      const h = harness(),
+        wait = deferred();
+      await selected(h);
+      await open(h);
+      h.handle((p) => (p === `/cases/${id(10)}/drafts/${id(30)}` ? wait.promise : undefined));
+      const pending = h.controller.openDraftContent();
+      if (action === 'expiry') h.setTime(Date.parse('2028-01-01T00:00:01Z'));
+      if (action === 'logout') await h.controller.logout();
+      if (action === 'dispose') h.controller.dispose();
+      if (action === 'reconnect') await h.controller.connect();
+      if (action === 'person') {
+        h.setPerson(id(9));
+        h.setCsrf('b'.repeat(43));
+        await h.controller.connect();
+      }
+      if (action === 'cookie') {
+        h.setPerson(id(9));
+        h.setCsrf('b'.repeat(43));
+      }
+      wait.resolve(action === '401' ? response({}, 401) : response(fixture().view));
+      await pending;
+      expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+      expect(h.controller.getSnapshot().drafts.selected).toBeNull();
+      expect(JSON.stringify(h.controller.getSnapshot())).not.toContain(
+        'Private draft 30 narrative',
+      );
+      if (action !== 'reconnect' && action !== 'person')
+        expect(h.controller.getSnapshot().auth).not.toBe('ready');
+    },
+  );
+
+  it('does not send any new read using cached HUMAN A after shared cookies rotate', async () => {
+    const h = harness();
+    await selected(h);
+    h.setPerson(id(9));
+    h.setCsrf('b'.repeat(43));
+    const before = h.fetcher.mock.calls.length;
+    await h.controller.selectDraft(currentRow(h));
+    await h.controller.openDraftContent();
+    expect(h.fetcher.mock.calls).toHaveLength(before);
+    expect(h.controller.getSnapshot().drafts.selected).toBeNull();
+    expect(h.controller.getSnapshot().auth).not.toBe('ready');
+  });
+
+  it.each(['index', 'metadata', 'content'])(
+    'refuses over-limit %s delivery and clears private prior data',
+    async (kind) => {
+      const h = harness();
+      await selected(h);
+      await open(h);
+      const huge = new Uint8Array(3 * 1024 * 1024 + 1).fill(32);
+      h.handle((p) => {
+        if (
+          (kind === 'index' && p.includes('/drafts/index')) ||
+          (kind === 'metadata' && p.endsWith('/metadata')) ||
+          (kind === 'content' && p === `/cases/${id(10)}/drafts/${id(30)}`)
+        )
+          return response(null, 200, huge);
+        return undefined;
+      });
+      if (kind === 'index') await h.controller.refreshDrafts();
+      if (kind === 'metadata') await h.controller.refreshDraftMetadata();
+      if (kind === 'content') await h.controller.openDraftContent();
+      expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+      expect(JSON.stringify(h.controller.getSnapshot())).not.toContain(
+        'Private draft 30 narrative',
+      );
+    },
+  );
+
+  it('preserves numeric int64 revision lexemes across index and metadata reads', async () => {
+    const h = harness(),
+      f = fixture();
+    f.row.analysis_revision_decimal = '9223372036854775807';
+    h.handle((p) => {
+      if (p.includes('/drafts/index')) return response(page(id(10), [f.row]));
+      if (p.endsWith('/metadata'))
+        return response(
+          null,
+          200,
+          JSON.stringify(f.metadata).replace(
+            '"analysis_revision":1',
+            '"analysis_revision":9223372036854775807',
+          ),
+        );
+      return undefined;
+    });
+    await selected(h);
+    await h.controller.selectDraft(currentRow(h));
+    expect(currentRow(h).analysis_revision_decimal).toBe('9223372036854775807');
+    expect(h.controller.getSnapshot().draftDetail.value.analysis_revision_decimal).toBe(
+      '9223372036854775807',
+    );
+  });
+
+  it('keeps full-view int64 revision, sample size and source policy versions exact without numeric rounding', async () => {
+    const h = harness(),
+      f = fixture();
+    f.view.content.analysis_revision = 9223372036854775807n;
+    f.view.content.sample.size_bytes = 9007199254740993n;
+    f.view.content.citations[0].rights_policy_ref.version = 9007199254740993n;
+    const digest = sha256(f.view.content),
+      evidence = sha256(f.view.content.citations);
+    Object.assign(f.row, {
+      analysis_revision_decimal: '9223372036854775807',
+      draft_digest: digest,
+      evidence_set_digest: evidence,
+    });
+    for (const value of [f.metadata, f.view])
+      Object.assign(value, {
+        analysis_revision: 9223372036854775807n,
+        draft_digest: digest,
+        evidence_set_digest: evidence,
+      });
+    h.handle((p) => {
+      if (p.includes('/drafts/index')) return response(page(id(10), [f.row]));
+      if (p.endsWith('/metadata')) return response(null, 200, exactJSON(f.metadata));
+      if (p === `/cases/${id(10)}/drafts/${id(30)}`) return response(null, 200, exactJSON(f.view));
+      return undefined;
+    });
+    await selected(h);
+    await open(h);
+    const value = h.controller.getSnapshot().draftDetail.value;
+    expect(value.analysis_revision_decimal).toBe('9223372036854775807');
+    expect(value.content.analysis_revision).toBe('9223372036854775807');
+    expect(value.content.sample.size_bytes).toBe('9007199254740993');
+    expect(value.content.citations[0].rights_policy_ref.version).toBe('9007199254740993');
+  });
+
+  it('keeps recorded state distinct when current guarded metadata reports a later transition', async () => {
+    const h = harness();
+    await selected(h);
+    h.handle((p) =>
+      p.endsWith('/metadata') ? response({ ...fixture().metadata, state: 'in_review' }) : undefined,
+    );
+    await h.controller.selectDraft(currentRow(h));
+    expect(h.controller.getSnapshot().drafts.selected.recorded_state).toBe('proposed');
+    expect(h.controller.getSnapshot().draftDetail.value.state).toBe('in_review');
+  });
+
+  it('rejects metadata for a different draft identity or changed digest instead of adopting it', async () => {
+    for (const changes of [
+      { draft_id: id(31) },
+      { draft_digest: 'f'.repeat(64) },
+      { analysis_revision: 2 },
+    ]) {
+      const h = harness();
+      await selected(h);
+      h.handle((p) =>
+        p.endsWith('/metadata') ? response({ ...fixture().metadata, ...changes }) : undefined,
+      );
+      await h.controller.selectDraft(currentRow(h));
+      expect(h.controller.getSnapshot().draftDetail.value).toBeNull();
+      expect(h.controller.getSnapshot().draftDetail.status).toBe('error');
+    }
+  });
+
+  it('never writes narrative or selection recovery, submits review, approves or exports while browsing', async () => {
+    const h = harness();
+    await selected(h);
+    h.storage.setItem.mockClear();
+    h.storage.removeItem.mockClear();
+    await open(h);
+    await h.controller.refreshDraftMetadata();
+    h.controller.closeDraftContent();
+    await h.controller.refreshDrafts();
+    await h.controller.nextDrafts();
+    await h.controller.previousDrafts();
+    expect(h.fetcher.mock.calls.filter(([, init]) => init.method === 'POST')).toEqual([]);
+    expect(h.storage.setItem).not.toHaveBeenCalled();
+    expect(h.storage.removeItem).not.toHaveBeenCalled();
+    expect(h.data.size).toBe(0);
+    expect(h.fetcher.mock.calls.some(([p]) => /submissions|decisions|export/.test(p))).toBe(false);
+  });
+});

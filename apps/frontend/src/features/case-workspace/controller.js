@@ -21,6 +21,7 @@ import {
   parseUnitReceipt,
 } from './subject-protocol.js';
 import { parseEvidencePage } from './evidence-protocol.js';
+import { parseDraftPage, parseDraftMetadata, parseDraftView } from './draft-protocol.js';
 import {
   MANUAL_STORAGE_KEY,
   copyManualInput,
@@ -42,6 +43,7 @@ const page = () => ({
   error: '',
 });
 const evidencePage = () => ({ ...page(), selected: null });
+const emptyDraftDetail = () => ({ status: 'idle', mode: null, value: null, error: '' });
 const emptySubjects = () => ({
   samples: page(),
   units: page(),
@@ -73,6 +75,8 @@ export function createWorkspaceController({
     selected: null,
     subjects: emptySubjects(),
     evidence: evidencePage(),
+    drafts: evidencePage(),
+    draftDetail: emptyDraftDetail(),
     manualBases: evidencePage(),
     manualReceipt: null,
     subjectPending: null,
@@ -86,7 +90,16 @@ export function createWorkspaceController({
     error: '',
   };
   let generation = 0,
-    serial = { cases: 0, profiles: 0, samples: 0, units: 0, evidence: 0, manualBases: 0 },
+    serial = {
+      cases: 0,
+      profiles: 0,
+      samples: 0,
+      units: 0,
+      evidence: 0,
+      manualBases: 0,
+      drafts: 0,
+      draftDetail: 0,
+    },
     caseGeneration = 0,
     locked = false,
     expiryTimer = null,
@@ -124,6 +137,8 @@ export function createWorkspaceController({
     serial.units++;
     serial.evidence++;
     serial.manualBases++;
+    serial.drafts++;
+    serial.draftDetail++;
     return emptySubjects();
   }
   function expired() {
@@ -140,6 +155,8 @@ export function createWorkspaceController({
       selected: null,
       subjects: resetSubjects(),
       evidence: evidencePage(),
+      drafts: evidencePage(),
+      draftDetail: emptyDraftDetail(),
       manualBases: evidencePage(),
       manualReceipt: null,
       sending: false,
@@ -371,6 +388,123 @@ export function createWorkspaceController({
               error.status === 403 || error.status === 404
                 ? 'Evidence metadata is unavailable with your current case access.'
                 : 'Unable to load evidence metadata. Retry when the connection is available.',
+          },
+        });
+    }
+  }
+
+  function draftReadCurrent(lane, epoch, caseEpoch, sequence) {
+    return (
+      epoch === generation &&
+      caseEpoch === caseGeneration &&
+      sequence === serial[lane] &&
+      !checkExpiry() &&
+      manualSessionCurrent() &&
+      !!state.selected
+    );
+  }
+  async function loadDrafts(after = null, history = []) {
+    if (checkExpiry() || !manualSessionCurrent() || !state.selected) return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      sequence = ++serial.drafts,
+      selectedScope = {
+        workspace_id: state.context.workspace_id,
+        customer_id: state.selected.customer_id,
+        case_id: state.selected.case_id,
+      };
+    serial.draftDetail++;
+    emit({
+      drafts: { ...evidencePage(), after, history, status: 'loading' },
+      draftDetail: emptyDraftDetail(),
+    });
+    try {
+      const value = parseDraftPage(
+        await api(
+          `/cases/${selectedScope.case_id}/drafts/index?limit=25${after ? `&after=${after}` : ''}`,
+          { limit: 1048576 },
+        ),
+        selectedScope,
+      );
+      if (!draftReadCurrent('drafts', epoch, caseEpoch, sequence)) return;
+      if (after && value.items.some((row) => row.draft_id <= after))
+        throw new Error('Invalid draft page.');
+      emit({ drafts: { ...value, after, history, status: 'ready', error: '', selected: null } });
+    } catch (error) {
+      if (!draftReadCurrent('drafts', epoch, caseEpoch, sequence)) return;
+      if (error.status === 401) expired();
+      else
+        emit({
+          drafts: {
+            ...evidencePage(),
+            after,
+            history,
+            status: error.status === 403 || error.status === 404 ? 'unavailable' : 'error',
+            error:
+              error.status === 403 || error.status === 404
+                ? 'Draft metadata is unavailable with your current case access.'
+                : 'Unable to load drafts. Refresh to try again.',
+          },
+        });
+    }
+  }
+  async function loadDraftDetail(mode, row = state.drafts.selected) {
+    if (
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      !state.selected ||
+      state.drafts.status !== 'ready' ||
+      !state.drafts.items.includes(row)
+    )
+      return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      sequence = ++serial.draftDetail,
+      selectedScope = {
+        workspace_id: state.context.workspace_id,
+        customer_id: state.selected.customer_id,
+        case_id: state.selected.case_id,
+      };
+    emit({
+      drafts: { ...state.drafts, selected: row },
+      draftDetail: { ...emptyDraftDetail(), mode, status: 'loading' },
+    });
+    try {
+      const value = await api(
+        `/cases/${selectedScope.case_id}/drafts/${row.draft_id}${mode === 'metadata' ? '/metadata' : ''}`,
+        {
+          limit: mode === 'metadata' ? 65536 : 3 * 1024 * 1024,
+          responseParser: (raw) =>
+            mode === 'metadata'
+              ? parseDraftMetadata(raw, selectedScope, row)
+              : parseDraftView(raw, selectedScope, row),
+        },
+      );
+      if (
+        !draftReadCurrent('draftDetail', epoch, caseEpoch, sequence) ||
+        state.drafts.selected !== row
+      )
+        return;
+      emit({ draftDetail: { status: 'ready', mode, value, error: '' } });
+    } catch (error) {
+      if (
+        !draftReadCurrent('draftDetail', epoch, caseEpoch, sequence) ||
+        state.drafts.selected !== row
+      )
+        return;
+      if (error.status === 401) expired();
+      else
+        emit({
+          draftDetail: {
+            status: error.status === 403 || error.status === 404 ? 'unavailable' : 'error',
+            mode,
+            value: null,
+            error:
+              error.status === 403 || error.status === 404
+                ? mode === 'content'
+                  ? 'Draft content is unavailable with current source rights or case access. Recorded headers remain visible.'
+                  : 'Current draft metadata is unavailable with your case access.'
+                : 'Unable to load the selected draft. Retry to check current access.',
           },
         });
     }
@@ -823,6 +957,8 @@ export function createWorkspaceController({
       selected: null,
       subjects: resetSubjects(),
       evidence: evidencePage(),
+      drafts: evidencePage(),
+      draftDetail: emptyDraftDetail(),
       manualBases: evidencePage(),
       manualReceipt: null,
       sending: false,
@@ -932,6 +1068,8 @@ export function createWorkspaceController({
       selected: null,
       subjects: resetSubjects(),
       evidence: evidencePage(),
+      drafts: evidencePage(),
+      draftDetail: emptyDraftDetail(),
       manualBases: evidencePage(),
       manualReceipt: null,
       session: null,
@@ -998,6 +1136,8 @@ export function createWorkspaceController({
         selected,
         subjects: resetSubjects(),
         evidence: evidencePage(),
+        drafts: evidencePage(),
+        draftDetail: emptyDraftDetail(),
         manualBases: evidencePage(),
         manualReceipt: null,
         pending: null,
@@ -1009,6 +1149,7 @@ export function createWorkspaceController({
         loadSubjects('analysis-units'),
         loadEvidence(),
         loadManualBases(),
+        loadDrafts(),
       ]);
     } catch (error) {
       if (epoch !== generation || checkExpiry()) return;
@@ -1051,6 +1192,8 @@ export function createWorkspaceController({
         selected: row,
         subjects: resetSubjects(),
         evidence: evidencePage(),
+        drafts: evidencePage(),
+        draftDetail: emptyDraftDetail(),
         manualBases: evidencePage(),
         manualReceipt: null,
         message: 'Case selected.',
@@ -1061,6 +1204,7 @@ export function createWorkspaceController({
         loadSubjects('analysis-units'),
         loadEvidence(),
         loadManualBases(),
+        loadDrafts(),
       ]);
     },
 
@@ -1125,6 +1269,35 @@ export function createWorkspaceController({
       }
     },
 
+    refreshDrafts() {
+      return loadDrafts(state.drafts.after, state.drafts.history);
+    },
+    nextDrafts() {
+      const value = state.drafts;
+      if (value.status === 'ready' && value.next_after)
+        return loadDrafts(value.next_after, [...value.history, value.after].slice(-1000));
+    },
+    previousDrafts() {
+      const value = state.drafts;
+      if (
+        (value.status === 'ready' || value.status === 'error' || value.status === 'unavailable') &&
+        value.history.length
+      )
+        return loadDrafts(value.history.at(-1), value.history.slice(0, -1));
+    },
+    selectDraft(row) {
+      return loadDraftDetail('metadata', row);
+    },
+    refreshDraftMetadata() {
+      return loadDraftDetail('metadata');
+    },
+    openDraftContent() {
+      return loadDraftDetail('content');
+    },
+    closeDraftContent() {
+      serial.draftDetail++;
+      emit({ draftDetail: emptyDraftDetail() });
+    },
     refreshEvidence() {
       return loadEvidence(state.evidence.after, state.evidence.history);
     },
@@ -1292,6 +1465,8 @@ export function createWorkspaceController({
         selected: null,
         subjects: resetSubjects(),
         evidence: evidencePage(),
+        drafts: evidencePage(),
+        draftDetail: emptyDraftDetail(),
         manualBases: evidencePage(),
         manualReceipt: null,
         subjectPending: null,
@@ -1337,6 +1512,8 @@ export function createWorkspaceController({
         selected: null,
         subjects: resetSubjects(),
         evidence: evidencePage(),
+        drafts: evidencePage(),
+        draftDetail: emptyDraftDetail(),
         manualBases: evidencePage(),
         manualReceipt: null,
         message: '',

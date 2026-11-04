@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ def main():
     parser.add_argument("--node", type=Path, required=True)
     parser.add_argument("--dependency-root", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
+    parser.add_argument("--draft-view", action="store_true")
     args = parser.parse_args()
     if (
         os.environ.get("ANALYSIS_TEST_DB_ACK") != "fixture-only"
@@ -43,6 +45,7 @@ def main():
         CaseCreationHTTPDependencies,
         EvidenceHTTPDependencies,
         ManualEvidenceHTTPDependencies,
+        ReviewHTTPDependencies,
         WorkspaceDiscoveryHTTPDependencies,
     )
     from core.malware_analysis.http_boundary.workspace_ui import parse_workspace_ui
@@ -90,13 +93,27 @@ def main():
             for path in sorted(set(pinned_paths))
         }
 
-    before = pins()
     args.artifacts.mkdir(parents=True)
     from core.malware_analysis.evidence.store import ScopedEvidenceStore
 
     from tests import test_malware_analysis_evidence_discovery as evidence_fixture
 
     fixture_type = evidence_fixture.EvidenceDiscoveryPostgresTests
+    draft_holder = seeded = None
+    browser_script = ROOT / "apps/frontend/scripts/verify-workspace-browser.mjs"
+    if args.draft_view:
+        from tests.test_malware_analysis_draft_discovery_http import DraftIndexTLSFixture
+
+        fixture_type = DraftIndexTLSFixture
+        browser_script = ROOT / "apps/frontend/scripts/verify-workspace-draft-browser.mjs"
+        pinned_paths.extend(
+            [
+                browser_script,
+                ROOT / "tests/test_malware_analysis_draft_discovery_http.py",
+                ROOT / "tests/fixtures/malware_analysis/factory.py",
+            ]
+        )
+    before = pins()
     holder = None
     cleanups = unittest.TestCase()
     server = thread = listener = None
@@ -106,9 +123,16 @@ def main():
     try:
         fixture_type.setUpClass()
         roles = fixture.InstalledBootstrapTLSPostgresTests.role_names
-        holder = fixture.InstalledBootstrapTLSPostgresTests()
-        holder.addCleanup = cleanups.addCleanup
-        holder.setUp()
+        if args.draft_view:
+            draft_holder = fixture_type()
+            draft_holder.addCleanup = cleanups.addCleanup
+            draft_holder.setUp()
+            holder = draft_holder.h
+            seeded = asyncio.run(draft_holder.make_draft())
+        else:
+            holder = fixture.InstalledBootstrapTLSPostgresTests()
+            holder.addCleanup = cleanups.addCleanup
+            holder.setUp()
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen(128)
@@ -130,7 +154,11 @@ def main():
                 args.ui_manifest.parent / relative
             ).read_bytes(),
         )
-        evidence_store = ScopedEvidenceStore(holder.fixture.root / "browser-inert-evidence")
+        evidence_store = (
+            draft_holder.store
+            if args.draft_view
+            else ScopedEvidenceStore(holder.fixture.root / "browser-inert-evidence")
+        )
         app = create_app(
             config=boundary,
             connection_provider=holder.host.provider,
@@ -139,6 +167,8 @@ def main():
             case_intake_enabled=True,
             case_subjects_enabled=True,
             evidence_discovery_enabled=True,
+            draft_discovery_enabled=args.draft_view,
+            review_dependencies=ReviewHTTPDependencies(evidence_store) if args.draft_view else None,
             manual_bases_enabled=True,
             manual_capture_v2_enabled=True,
             evidence_dependencies=EvidenceHTTPDependencies(evidence_store),
@@ -149,6 +179,25 @@ def main():
                 holder.host.workspace_reader
             ),
         )
+        if args.draft_view:
+            original_app = app
+            content_path = f"/cases/{seeded['case']['case_id']}/drafts/{seeded['draft'].draft_id}"
+            content_reads = 0
+
+            async def revoke_before_second_content(scope, receive, send):
+                nonlocal content_reads
+                if scope.get("type") == "http" and scope.get("path") == content_path:
+                    content_reads += 1
+                    if content_reads == 2:
+                        # Mutate actual owned evidence state; original source/authority
+                        # validators determine the response. No mocked allow decision.
+                        holder.admin.execute(
+                            "UPDATE malware_analysis.evidence_artifact SET availability='quarantined',custody_revision=custody_revision+1 WHERE id=%s",
+                            (seeded["evidence_id"],),
+                        )
+                await original_app(scope, receive, send)
+
+            app = revoke_before_second_content
         with tempfile.TemporaryDirectory(
             prefix="workspace-local-tls-", dir=args.artifacts.parent
         ) as temporary:
@@ -214,6 +263,16 @@ def main():
                 dependency_root=str(args.dependency_root),
                 artifacts=str(args.artifacts),
             )
+            if args.draft_view:
+                data["expected"] = dict(
+                    case_id=seeded["case"]["case_id"],
+                    draft_id=seeded["draft"].draft_id,
+                    draft_digest=seeded["draft"].draft_digest,
+                    evidence_set_digest=seeded["draft"].evidence_set_digest,
+                    analysis_unit_id=seeded["content"].analysis_unit_id,
+                    analysis_revision_decimal=str(seeded["draft"].analysis_revision),
+                    summary=seeded["content"].summary.text,
+                )
             input_path = args.artifacts / "browser-input.json"
             input_path.write_text(json.dumps(data), encoding="utf-8")
             permitted = {
@@ -242,7 +301,7 @@ def main():
                 child = subprocess.run(
                     [
                         str(args.node),
-                        str(ROOT / "apps/frontend/scripts/verify-workspace-browser.mjs"),
+                        str(browser_script),
                         str(input_path),
                     ],
                     env=environment,
@@ -271,6 +330,27 @@ def main():
                 synthetic_local_https_certificate=True,
                 mvp_ready=False,
             )
+            if args.draft_view:
+                result.update(
+                    actual_service_created_draft=True,
+                    draft_count=holder.admin.execute(
+                        "SELECT count(*) FROM malware_analysis.draft_revision WHERE workspace_id=%s AND customer_id=%s AND case_id=%s",
+                        (holder.workspace, holder.customer, seeded["case"]["case_id"]),
+                    ).fetchone()[0],
+                    derived_retention_count=holder.admin.execute(
+                        "SELECT count(*) FROM malware_analysis.derived_retention_record WHERE workspace_id=%s AND customer_id=%s AND case_id=%s",
+                        (holder.workspace, holder.customer, seeded["case"]["case_id"]),
+                    ).fetchone()[0],
+                    content_reads=content_reads,
+                )
+                if (
+                    result["draft_count"] != 1
+                    or result["derived_retention_count"] != 1
+                    or content_reads != 2
+                ):
+                    raise RuntimeError(
+                        "Exactly one genuine draft/ledger and two explicit reads required"
+                    )
             if result["analysis_case_count"] != 1 or result["creation_origin_count"] != 1:
                 raise RuntimeError("Exactly one committed case required")
             if (
@@ -325,7 +405,11 @@ def main():
         if fixture.InstalledBootstrapTLSPostgresTests.tearDown_exceptions:
             error = "FixtureClassCleanupFailed"
     if error:
-        print(json.dumps({"passed": False, "error_type": error, "mvp_ready": False}))
+        failure = {"passed": False, "error_type": error, "mvp_ready": False}
+        (args.artifacts / "qualification-failure.json").write_text(
+            json.dumps(failure, indent=2) + "\n", encoding="utf-8"
+        )
+        print(json.dumps(failure))
         return 1
     import psycopg
     from psycopg.conninfo import make_conninfo

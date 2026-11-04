@@ -3,6 +3,7 @@ import { strictJSON } from './protocol.js';
 import { SubjectPanel } from './SubjectPanel.jsx';
 import { EvidencePanel } from './EvidencePanel.jsx';
 import { ManualEvidencePanel } from './ManualEvidencePanel.jsx';
+import { DraftPanel } from './DraftPanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -310,8 +311,9 @@ function WorkspaceView({ controller, state }) {
                       )}
                     </dl>
                     <p>
-                      Register or select a subject and inspect case evidence below. Review and
-                      reporting follow in the next workspace step.
+                      Register or select a subject, inspect case evidence and open a saved draft
+                      below. Authoring, review decisions and reporting follow in the next workspace
+                      step.
                     </p>
                   </>
                 ) : (
@@ -329,6 +331,13 @@ function WorkspaceView({ controller, state }) {
               {state.selected && (
                 <EvidencePanel
                   key={`evidence:${state.session?.principal_id}:${state.selected.case_id}`}
+                  controller={controller}
+                  state={state}
+                />
+              )}
+              {state.selected && (
+                <DraftPanel
+                  key={`drafts:${state.session?.principal_id}:${state.selected.case_id}`}
                   controller={controller}
                   state={state}
                 />
