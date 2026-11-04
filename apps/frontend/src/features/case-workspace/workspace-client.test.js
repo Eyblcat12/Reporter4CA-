@@ -42,14 +42,14 @@ function response(data, status = 200, chunks) {
   };
 }
 function storage() {
-  let raw = null;
+  const values = new Map();
   return {
-    getItem: vi.fn(() => raw),
-    setItem: vi.fn((k, v) => {
-      raw = v;
+    getItem: vi.fn((key) => values.get(key) ?? null),
+    setItem: vi.fn((key, value) => {
+      values.set(key, value);
     }),
-    removeItem: vi.fn(() => {
-      raw = null;
+    removeItem: vi.fn((key) => {
+      values.delete(key);
     }),
   };
 }

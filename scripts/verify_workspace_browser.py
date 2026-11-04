@@ -128,6 +128,8 @@ def main():
             connection_provider=holder.host.provider,
             identity_adapter_factory=holder.host.identity,
             workspace_login_enabled=True,
+            case_intake_enabled=True,
+            case_subjects_enabled=True,
             workspace_ui=ui,
             case_creation_dependencies=CaseCreationHTTPDependencies(holder.host.case_creator),
             workspace_discovery_dependencies=WorkspaceDiscoveryHTTPDependencies(
@@ -178,6 +180,10 @@ def main():
                     proxy_headers=False,
                     lifespan="off",
                     ws="none",
+                    # Fixture-only explicit loop: aborting TLS requests can leave
+                    # CPython3.12 Proactor transports attached after WinError10054.
+                    # Product/installed listener qualification remains separate.
+                    loop="asyncio:SelectorEventLoop",
                 )
             )
             thread = threading.Thread(
@@ -229,7 +235,7 @@ def main():
                     env=environment,
                     stdout=out,
                     stderr=err,
-                    timeout=90,
+                    timeout=150,
                 )
             if child.returncode:
                 raise RuntimeError(
@@ -242,6 +248,9 @@ def main():
                 actual_pg_tls=True,
                 analysis_case_count=holder.count("analysis_case"),
                 creation_origin_count=holder.count("case_creation_origin"),
+                sample_count=holder.count("case_sample"),
+                analysis_unit_count=holder.count("analysis_unit"),
+                evidence_count=holder.count("evidence_artifact"),
                 ui_manifest_sha256=args.ui_sha256,
                 actual_windows_service=False,
                 external_idp=False,
@@ -251,6 +260,14 @@ def main():
             )
             if result["analysis_case_count"] != 1 or result["creation_origin_count"] != 1:
                 raise RuntimeError("Exactly one committed case required")
+            if (
+                result["sample_count"] != 1
+                or result["analysis_unit_count"] != 1
+                or result["evidence_count"] != 0
+            ):
+                raise RuntimeError(
+                    "One asserted sample and explicit unit, no fabricated evidence required"
+                )
 
     except Exception as caught:
         error = type(caught).__name__
@@ -260,7 +277,35 @@ def main():
         if thread is not None:
             thread.join(timeout=10)
             if thread.is_alive():
+                import traceback
+
+                frame = sys._current_frames().get(thread.ident)
+                diagnostic = {
+                    "error_type": "ListenerDrainFailed",
+                    "active_requests": len(server.server_state.tasks),
+                    "connections": len(server.server_state.connections),
+                    "thread_functions": [item.name for item in traceback.extract_stack(frame)][-12:]
+                    if frame is not None
+                    else [],
+                }
+                (args.artifacts / "listener-drain-failure.json").write_text(
+                    json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8"
+                )
                 error = "ListenerDrainFailed"
+            elif server is not None:
+                drained = (
+                    not server.server_state.tasks
+                    and not server.server_state.connections
+                    and all(
+                        not item.is_serving() and item._active_count == 0 for item in server.servers
+                    )
+                )
+                if not drained:
+                    error = "ListenerConnectionsNotDrained"
+                elif result is not None:
+                    result.update(
+                        listener_drained=True, listener_loop_profile="selector_fixture_only"
+                    )
         if listener is not None:
             listener.close()
         if not cleanups.doCleanups():

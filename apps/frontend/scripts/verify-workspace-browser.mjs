@@ -25,13 +25,18 @@ try {
   });
   const page = await context.newPage();
   const errors = [],
-    commands = [];
+    commands = [],
+    allCsp = [];
+  const subjectCommands = { samples: [], 'analysis-units': [] };
+  let sampleId, unitId;
   page.on('pageerror', (error) => errors.push(error.message));
+  await page.exposeFunction('__reportWorkspaceCsp', (directive) => allCsp.push(directive));
   await page.addInitScript(() => {
     window.__workspaceCsp = [];
-    document.addEventListener('securitypolicyviolation', (event) =>
-      window.__workspaceCsp.push(event.effectiveDirective),
-    );
+    document.addEventListener('securitypolicyviolation', (event) => {
+      window.__workspaceCsp.push(event.effectiveDirective);
+      window.__reportWorkspaceCsp(event.effectiveDirective);
+    });
   });
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
@@ -53,9 +58,11 @@ try {
       await route.abort();
       return;
     }
-    if (url.pathname === '/cases' && route.request().method() === 'POST') {
+    const subjectMatch = /^\/cases\/[0-9a-f-]{36}\/(samples|analysis-units)$/.exec(url.pathname);
+    if ((url.pathname === '/cases' || subjectMatch) && route.request().method() === 'POST') {
       const request = route.request();
-      commands.push({
+      const attempts = subjectMatch ? subjectCommands[subjectMatch[1]] : commands;
+      attempts.push({
         body: request.postData(),
         key: request.headers()['idempotency-key'],
         id: request.headers()['x-request-id'],
@@ -69,7 +76,17 @@ try {
         headers: { ...request.headers(), host: base.host },
       });
       assert.equal(response.status(), 201);
-      if (commands.length === 1) await route.abort('failed');
+      if (subjectMatch) {
+        const receipt = await response.json();
+        if (subjectMatch[1] === 'samples') {
+          assert.equal(receipt.identity_status, 'user_asserted');
+          sampleId = receipt.sample_id;
+        } else {
+          assert.equal(receipt.primary_sample_id, sampleId);
+          unitId = receipt.analysis_unit_id;
+        }
+      }
+      if (attempts.length === 1) await route.abort('failed');
       else await route.fulfill({ response });
       return;
     }
@@ -106,6 +123,44 @@ try {
   await page
     .getByRole('heading', { name: 'Synthetic browser recovery case', exact: true })
     .waitFor();
+  await page.getByLabel('SHA-256', { exact: true }).fill('b'.repeat(64));
+  await page.getByLabel('Size in bytes (optional)', { exact: true }).fill('1234');
+  await page
+    .getByLabel('Sample name (optional)', { exact: true })
+    .fill('Synthetic browser specimen');
+  await page.getByRole('button', { name: 'Register sample', exact: true }).click();
+  await page.getByRole('button', { name: 'Replay saved subject command', exact: true }).click();
+  await page
+    .getByRole('region', { name: 'Selected sample', exact: true })
+    .getByText(sampleId, { exact: true })
+    .waitFor();
+  assert.equal(subjectCommands.samples.length, 2);
+  assert.deepEqual(subjectCommands.samples[0], subjectCommands.samples[1]);
+  assert.equal(subjectCommands['analysis-units'].length, 0);
+  await page.getByRole('button', { name: 'Create analysis unit', exact: true }).click();
+  await page.getByRole('button', { name: 'Replay saved subject command', exact: true }).click();
+  await page
+    .getByRole('region', { name: 'Selected analysis unit', exact: true })
+    .getByText(unitId, { exact: true })
+    .waitFor();
+  assert.equal(subjectCommands['analysis-units'].length, 2);
+  assert.deepEqual(subjectCommands['analysis-units'][0], subjectCommands['analysis-units'][1]);
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('report-subject-pending-v1')),
+    null,
+  );
+  // A fresh controller must discover persisted subjects from their scoped read pages.
+  await page.reload({ waitUntil: 'networkidle' });
+  await listedCase.click();
+  await page.getByRole('button', { name: `Select sample ${sampleId}`, exact: true }).click();
+  await page.getByRole('button', { name: `Select analysis unit ${unitId}`, exact: true }).click();
+  const selectedUnit = page.getByRole('region', { name: 'Selected analysis unit', exact: true });
+  await selectedUnit.getByText(unitId, { exact: true }).waitFor();
+  await selectedUnit.getByText('Synthetic browser specimen', { exact: true }).waitFor();
+  assert.equal(
+    await selectedUnit.getByText('Confirmed by server receipt', { exact: true }).count(),
+    0,
+  );
   await page.screenshot({
     path: path.join(input.artifacts, 'workspace-light.png'),
     fullPage: true,
@@ -133,8 +188,14 @@ try {
     await page.evaluate(() => sessionStorage.getItem('report-workspace-pending-v1')),
     null,
   );
+  assert.equal(await page.getByRole('region', { name: 'Case subjects', exact: true }).count(), 0);
+  assert.equal(
+    await page.evaluate(() => sessionStorage.getItem('report-subject-pending-v1')),
+    null,
+  );
   const finalCsp = await page.evaluate(() => window.__workspaceCsp);
   assert.deepEqual(finalCsp, []);
+  assert.deepEqual(allCsp, []);
   assert.deepEqual(errors, []);
   result = {
     passed: true,
@@ -142,8 +203,14 @@ try {
     lost_acknowledgment_replayed_same_command: true,
     post_attempts: commands.length,
     js_errors: errors.length,
-    csp_violations: finalCsp.length,
+    csp_violations: allCsp.length,
+    csp_scope: 'all_observed_documents_in_journey',
     listed_case_selected: true,
+    sample_and_unit_lost_ack_replayed_same_command: true,
+    sample_post_attempts: subjectCommands.samples.length,
+    unit_post_attempts: subjectCommands['analysis-units'].length,
+    explicit_unit_creation_only: true,
+    refreshed_subject_pages_selected: true,
     logout_session_status: sessionStatus,
     signed_callback_workspace_navigation: true,
     logout_cleared_visible_case: true,

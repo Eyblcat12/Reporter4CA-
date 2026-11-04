@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { strictJSON } from './protocol.js';
+import { SubjectPanel } from './SubjectPanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -63,11 +64,18 @@ function WorkspaceView({ controller, state }) {
   const [theme, setTheme] = useState('light'),
     [filter, setFilter] = useState(''),
     [grant, setGrant] = useState(''),
-    [title, setTitle] = useState('');
+    [title, setTitle] = useState(''),
+    [confirmSubjectDiscard, setConfirmSubjectDiscard] = useState(false);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
   const ready = state.auth === 'ready';
+  const newCommandBlocked =
+    !!state.pending ||
+    !!state.subjectPending ||
+    state.sending ||
+    state.recovery !== 'ready' ||
+    state.subjectRecovery !== 'ready';
   const profile = state.profiles.items.find((item) => item.grant_id === grant);
   const rows = state.cases.items.filter((row) =>
     `${row.title} ${row.customer_name}`.toLocaleLowerCase().includes(filter.toLocaleLowerCase()),
@@ -150,15 +158,59 @@ function WorkspaceView({ controller, state }) {
             </div>
           </section>
         )}
-        {ready && state.recovery === 'unavailable' && (
-          <section className="recovery" aria-labelledby="storage-heading">
-            <h2 id="storage-heading">Recovery storage is unavailable</h2>
+        {ready &&
+          (state.recovery === 'unavailable' ||
+            (!state.selected && state.subjectRecovery === 'unavailable')) && (
+            <section className="recovery" aria-labelledby="storage-heading">
+              <h2 id="storage-heading">Recovery storage is unavailable</h2>
+              <p>
+                The original command remains unchanged. Recheck storage before creation or replay.
+              </p>
+              <button type="button" disabled={state.sending} onClick={() => controller.connect()}>
+                Recheck recovery storage
+              </button>
+            </section>
+          )}
+        {ready && !state.selected && state.subjectPending && (
+          <section className="recovery" aria-labelledby="unselected-subject-recovery">
+            <h2 id="unselected-subject-recovery">Subject command awaiting confirmation</h2>
             <p>
-              The original command remains unchanged. Recheck storage before creation or replay.
+              Saved command for original case{' '}
+              <span className="id">{state.subjectPending.case_id}</span>. Replay uses its original
+              body and keys.
             </p>
-            <button type="button" disabled={state.sending} onClick={() => controller.connect()}>
-              Recheck recovery storage
+            <button
+              type="button"
+              disabled={state.sending || state.subjectRecovery !== 'ready'}
+              onClick={() => controller.replaySubject()}
+            >
+              Replay saved subject command
             </button>
+            <button
+              type="button"
+              disabled={state.sending}
+              onClick={() => setConfirmSubjectDiscard(true)}
+            >
+              Discard saved subject command
+            </button>
+            {confirmSubjectDiscard && (
+              <div>
+                <p>Removing local recovery cannot undo a possibly committed server operation.</p>
+                <button
+                  type="button"
+                  disabled={state.sending}
+                  onClick={() => {
+                    setConfirmSubjectDiscard(false);
+                    controller.discardSubject();
+                  }}
+                >
+                  Confirm discard subject recovery
+                </button>
+                <button type="button" onClick={() => setConfirmSubjectDiscard(false)}>
+                  Keep saved subject command
+                </button>
+              </div>
+            )}
           </section>
         )}
         {ready && (
@@ -208,6 +260,7 @@ function WorkspaceView({ controller, state }) {
                                 <button
                                   type="button"
                                   className="case-open"
+                                  disabled={state.sending}
                                   onClick={() => controller.select(row)}
                                 >
                                   {row.title}
@@ -253,14 +306,21 @@ function WorkspaceView({ controller, state }) {
                       )}
                     </dl>
                     <p>
-                      Case selected. Analysis and reporting are available in a subsequent workspace
-                      step.
+                      Register or select a subject below. Evidence, review and reporting follow in
+                      the next workspace step.
                     </p>
                   </>
                 ) : (
                   <p>Chọn một case để xem thông tin.</p>
                 )}
               </section>
+              {state.selected && (
+                <SubjectPanel
+                  key={`${state.session?.principal_id}:${state.selected.case_id}`}
+                  controller={controller}
+                  state={state}
+                />
+              )}
             </div>
             <aside className="panel" aria-labelledby="create-heading">
               <h2 id="create-heading">Tạo case mới</h2>
@@ -268,14 +328,15 @@ function WorkspaceView({ controller, state }) {
               <form
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (profile && title.trim()) controller.create(profile, title);
+                  if (!newCommandBlocked && profile && title.trim())
+                    controller.create(profile, title);
                 }}
               >
                 <label htmlFor="profile">Granted customer / profile</label>
                 <select
                   id="profile"
                   value={grant}
-                  disabled={!!state.pending || state.profiles.status !== 'ready'}
+                  disabled={newCommandBlocked || state.profiles.status !== 'ready'}
                   onChange={(event) => setGrant(event.target.value)}
                   required
                 >
@@ -304,7 +365,7 @@ function WorkspaceView({ controller, state }) {
                   onChange={(event) => setTitle(event.target.value)}
                   maxLength={2048}
                   required
-                  disabled={!!state.pending || state.sending}
+                  disabled={newCommandBlocked}
                 />
                 <p className="muted">
                   The server checks the current profile and your authority when creating the case.
@@ -312,13 +373,7 @@ function WorkspaceView({ controller, state }) {
                 <button
                   className="primary"
                   type="submit"
-                  disabled={
-                    !profile ||
-                    !title.trim() ||
-                    !!state.pending ||
-                    state.sending ||
-                    state.recovery !== 'ready'
-                  }
+                  disabled={!profile || !title.trim() || newCommandBlocked}
                 >
                   Tạo case
                 </button>

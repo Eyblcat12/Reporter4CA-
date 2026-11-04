@@ -18,9 +18,15 @@ const sourcePaths = [
   'package-lock.json',
   'vite.workspace.config.js',
   'scripts/build-workspace.mjs',
-  ...['main.jsx', 'Workspace.jsx', 'workspace.css', 'protocol.js', 'controller.js'].map(
-    (name) => `src/features/case-workspace/${name}`,
-  ),
+  ...[
+    'main.jsx',
+    'Workspace.jsx',
+    'workspace.css',
+    'protocol.js',
+    'controller.js',
+    'subject-protocol.js',
+    'SubjectPanel.jsx',
+  ].map((name) => `src/features/case-workspace/${name}`),
 ].sort();
 const inventory = async (base, names) =>
   Promise.all(

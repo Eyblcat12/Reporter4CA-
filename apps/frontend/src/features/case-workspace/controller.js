@@ -11,6 +11,15 @@ import {
   parseSession,
 } from './protocol.js';
 
+import {
+  SUBJECT_STORAGE_KEY,
+  freezeSubjectPending,
+  parseSubjectPage,
+  parseSubjectPending,
+  parseSampleReceipt,
+  parseUnitReceipt,
+} from './subject-protocol.js';
+
 const page = () => ({
   items: [],
   next_after: null,
@@ -18,6 +27,12 @@ const page = () => ({
   history: [],
   status: 'idle',
   error: '',
+});
+const emptySubjects = () => ({
+  samples: page(),
+  units: page(),
+  selectedSample: null,
+  selectedUnit: null,
 });
 export function createWorkspaceController({
   fetcher = window.fetch.bind(window),
@@ -38,6 +53,9 @@ export function createWorkspaceController({
     cases: page(),
     profiles: page(),
     selected: null,
+    subjects: emptySubjects(),
+    subjectPending: null,
+    subjectRecovery: 'unknown',
     pending: null,
     recovery: 'unknown',
     sending: false,
@@ -45,10 +63,12 @@ export function createWorkspaceController({
     error: '',
   };
   let generation = 0,
-    serial = { cases: 0, profiles: 0 },
+    serial = { cases: 0, profiles: 0, samples: 0, units: 0 },
+    caseGeneration = 0,
     locked = false,
     expiryTimer = null;
-  let clearRecoveryRequired = false;
+  let clearRecoveryRequired = false,
+    subjectDiscardRequired = false;
   const emit = (patch) => {
     state = { ...state, ...patch };
     listeners.forEach((fn) => fn());
@@ -64,6 +84,15 @@ export function createWorkspaceController({
   };
   function clearStored() {
     storage.removeItem(STORAGE_KEY);
+    storage.removeItem(SUBJECT_STORAGE_KEY);
+    if (storage.getItem(STORAGE_KEY) !== null || storage.getItem(SUBJECT_STORAGE_KEY) !== null)
+      throw new Error('Recovery storage could not be cleared.');
+  }
+  function resetSubjects() {
+    caseGeneration++;
+    serial.samples++;
+    serial.units++;
+    return emptySubjects();
   }
   function expired() {
     stopExpiry();
@@ -76,6 +105,7 @@ export function createWorkspaceController({
       cases: page(),
       profiles: page(),
       selected: null,
+      subjects: resetSubjects(),
       sending: false,
       message: '',
       error:
@@ -112,7 +142,7 @@ export function createWorkspaceController({
           error.status === 403
             ? 'This action is not permitted. Refresh your session or contact your workspace owner.'
             : error.status === 409
-              ? 'The server refused this command because its key conflicts. Keep the pending command and contact your workspace owner.'
+              ? 'The server reported a conflict. Keep the original command. For an already registered sample, refresh samples and select the existing record; explicitly discard recovery only when you accept that the operation may already have committed.'
               : error.message,
       });
   }
@@ -129,10 +159,10 @@ export function createWorkspaceController({
         }),
         kind,
       );
-      if (epoch !== generation || seq !== serial[kind]) return;
+      if (epoch !== generation || seq !== serial[kind] || checkExpiry()) return;
       emit({ [kind]: { ...result, after, history, status: 'ready', error: '' } });
     } catch (error) {
-      if (epoch !== generation || seq !== serial[kind]) return;
+      if (epoch !== generation || seq !== serial[kind] || checkExpiry()) return;
       if (error.status === 401) expired();
       else
         emit({
@@ -149,6 +179,228 @@ export function createWorkspaceController({
         });
     }
   }
+  function restoreSubject(authScope) {
+    let previous = null;
+    try {
+      if (state.subjectPending)
+        previous = parseSubjectPending(JSON.stringify(state.subjectPending), authScope);
+    } catch {
+      /* A different HUMAN never inherits a command. */
+    }
+    try {
+      if (subjectDiscardRequired) {
+        storage.removeItem(SUBJECT_STORAGE_KEY);
+        if (storage.getItem(SUBJECT_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        subjectDiscardRequired = false;
+        previous = null;
+      }
+      let pending = previous;
+      const raw = storage.getItem(SUBJECT_STORAGE_KEY);
+      if (raw !== null) {
+        try {
+          pending = parseSubjectPending(raw, authScope);
+        } catch {
+          storage.removeItem(SUBJECT_STORAGE_KEY);
+          if (storage.getItem(SUBJECT_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        }
+      }
+      if (pending && JSON.stringify(pending) !== raw) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(SUBJECT_STORAGE_KEY, saved);
+        if (storage.getItem(SUBJECT_STORAGE_KEY) !== saved) throw new Error('Recovery changed.');
+      }
+      return { subjectPending: pending, subjectRecovery: 'ready' };
+    } catch {
+      return { subjectPending: previous, subjectRecovery: 'unavailable' };
+    }
+  }
+  function subjectKey(kind) {
+    if (kind === 'samples') return 'samples';
+    if (kind === 'analysis-units') return 'units';
+    throw new Error('Invalid subject list.');
+  }
+  async function loadSubjects(kind, after = null, history = []) {
+    const key = subjectKey(kind);
+    if (checkExpiry() || state.auth !== 'ready' || !state.selected) return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      seq = ++serial[key];
+    const selectedScope = {
+      workspace_id: state.context.workspace_id,
+      customer_id: state.selected.customer_id,
+      case_id: state.selected.case_id,
+    };
+    // Clear the affected selection when refreshing authority, not only its rows.
+    emit({
+      subjects: {
+        ...state.subjects,
+        [key]: { ...page(), after, history, status: 'loading' },
+        [key === 'samples' ? 'selectedSample' : 'selectedUnit']: null,
+      },
+    });
+    try {
+      const result = parseSubjectPage(
+        await api(
+          `/cases/${selectedScope.case_id}/subjects/${kind}?limit=25${after ? `&after=${after}` : ''}`,
+          { limit: 1048576 },
+        ),
+        kind,
+        selectedScope,
+      );
+      if (epoch !== generation || caseEpoch !== caseGeneration || seq !== serial[key]) return;
+      if (checkExpiry()) return;
+      // No prior-page UUIDs, duplicate rows or backwards cursor can be selected.
+      const idKey = key === 'samples' ? 'sample_id' : 'analysis_unit_id';
+      if (after && result.items.some((row) => row[idKey] <= after))
+        throw new Error('Invalid subject page.');
+      emit({
+        subjects: {
+          ...state.subjects,
+          [key]: { ...result, after, history, status: 'ready', error: '' },
+        },
+      });
+    } catch (error) {
+      if (
+        epoch !== generation ||
+        caseEpoch !== caseGeneration ||
+        seq !== serial[key] ||
+        checkExpiry()
+      )
+        return;
+      if (error.status === 401) expired();
+      else
+        emit({
+          subjects: {
+            ...state.subjects,
+            [key]: {
+              ...page(),
+              after,
+              history,
+              status: 'error',
+              error:
+                error.status === 403 || error.status === 404
+                  ? 'This subject list is not available with your current case access.'
+                  : 'Unable to load this page. Retry when the connection is available.',
+            },
+          },
+        });
+    }
+  }
+  async function sendSubject(pending) {
+    if (
+      locked ||
+      checkExpiry() ||
+      state.auth !== 'ready' ||
+      state.subjectRecovery !== 'ready' ||
+      subjectDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return;
+    locked = true;
+    const epoch = generation,
+      caseEpoch = caseGeneration;
+    emit({ sending: true, error: '', message: 'Sending the saved subject command\u2026' });
+    try {
+      const restored = parseSubjectPending(storage.getItem(SUBJECT_STORAGE_KEY), scope());
+      if (JSON.stringify(restored) !== JSON.stringify(pending))
+        throw new Error('Recovery storage changed. Recheck storage before sending.');
+      const input = JSON.parse(pending.body);
+      const raw = await api(pending.path, {
+        method: 'POST',
+        status: 201,
+        limit: 65536,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Request-ID': pending.request_id,
+          'Idempotency-Key': pending.idempotency_key,
+        },
+        body: pending.body,
+      });
+      const receipt =
+        pending.operation === 'sample'
+          ? parseSampleReceipt(raw, input)
+          : { ...parseUnitReceipt(raw, input), receipt_confirmed: true };
+      if (epoch !== generation || checkExpiry()) return;
+      storage.removeItem(SUBJECT_STORAGE_KEY);
+      if (storage.getItem(SUBJECT_STORAGE_KEY) !== null)
+        throw new Error('Recovery removal failed.');
+      const visible = caseEpoch === caseGeneration && state.selected?.case_id === pending.case_id;
+      emit({
+        subjectPending: null,
+        sending: false,
+        ...(visible
+          ? {
+              subjects: {
+                ...state.subjects,
+                [pending.operation === 'sample' ? 'selectedSample' : 'selectedUnit']: receipt,
+              },
+            }
+          : {}),
+        message: 'Subject command confirmed by the server.',
+      });
+      // Do not auto-refresh away the explicitly confirmed receipt selection.
+    } catch (error) {
+      if (epoch !== generation || checkExpiry()) return;
+      failure(error, { sending: false });
+      if (state.auth === 'ready')
+        emit({
+          message:
+            'Confirmation is uncertain. The saved body and keys are unchanged; explicitly replay the original command when ready.',
+        });
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+  async function createSubject(operation, input) {
+    if (
+      locked ||
+      checkExpiry() ||
+      state.auth !== 'ready' ||
+      !state.selected ||
+      state.selected.state === 'archived' ||
+      state.pending ||
+      state.subjectPending ||
+      state.recovery !== 'ready' ||
+      state.subjectRecovery !== 'ready'
+    )
+      return;
+    // A sample unit must refer to an explicitly selected listed/receipt sample.
+    if (
+      operation === 'unit' &&
+      input.subject_kind === 'sample' &&
+      input.primary_sample_id !== state.subjects.selectedSample?.sample_id
+    ) {
+      emit({ error: 'Select a sample in this case before creating a linked analysis unit.' });
+      return;
+    }
+    let pending;
+    try {
+      pending = freezeSubjectPending(
+        { ...scope(), case_id: state.selected.case_id },
+        operation,
+        input,
+        randomUUID,
+      );
+    } catch {
+      emit({ error: 'Subject was not sent. Check the metadata fields.', message: '' });
+      return;
+    }
+    emit({ subjectPending: pending });
+    try {
+      const raw = JSON.stringify(pending);
+      storage.setItem(SUBJECT_STORAGE_KEY, raw);
+      if (storage.getItem(SUBJECT_STORAGE_KEY) !== raw) throw new Error('Recovery changed.');
+    } catch {
+      emit({
+        subjectRecovery: 'unavailable',
+        error: 'Subject was not sent. Recovery storage could not save the original command.',
+        message: '',
+      });
+      return;
+    }
+    return sendSubject(pending);
+  }
   async function connect() {
     if (locked) return;
     stopExpiry();
@@ -161,6 +413,7 @@ export function createWorkspaceController({
       cases: page(),
       profiles: page(),
       selected: null,
+      subjects: resetSubjects(),
       sending: false,
       message: '',
       error: '',
@@ -194,7 +447,8 @@ export function createWorkspaceController({
           try {
             pending = parsePending(raw, selectedScope);
           } catch {
-            clearStored();
+            storage.removeItem(STORAGE_KEY);
+            if (storage.getItem(STORAGE_KEY) !== null) throw new Error('Recovery removal failed.');
             pending = previous;
             message = 'An invalid command or command belonging to another person was removed.';
           }
@@ -212,7 +466,20 @@ export function createWorkspaceController({
         message =
           'Recovery storage is unavailable. Creation and replay remain blocked until reconnect can read it.';
       }
-      emit({ context, session, pending, recovery, auth: 'ready', message, error: '' });
+      // Clear-all failure must not allow either record to be restored or sent.
+      const recovered = clearRecoveryRequired
+        ? { subjectPending: null, subjectRecovery: 'unavailable' }
+        : restoreSubject(selectedScope);
+      emit({
+        context,
+        session,
+        pending,
+        recovery,
+        ...recovered,
+        auth: 'ready',
+        message,
+        error: '',
+      });
       armExpiry();
       if (state.auth !== 'ready') return;
       await Promise.all([load('cases'), load('profiles')]);
@@ -238,6 +505,7 @@ export function createWorkspaceController({
       cases: page(),
       profiles: page(),
       selected: null,
+      subjects: resetSubjects(),
       session: null,
       message: '',
       error: '',
@@ -267,7 +535,7 @@ export function createWorkspaceController({
     if (locked || checkExpiry() || state.auth !== 'ready' || state.recovery !== 'ready') return;
     locked = true;
     const epoch = generation;
-    emit({ sending: true, error: '', message: 'Sending the saved case command…' });
+    emit({ sending: true, error: '', message: 'Sending the saved case command\u2026' });
     try {
       const restored = parsePending(storage.getItem(STORAGE_KEY), scope());
       if (JSON.stringify(restored) !== JSON.stringify(pending))
@@ -285,22 +553,24 @@ export function createWorkspaceController({
         }),
         pending,
       );
-      if (epoch !== generation) return;
-      clearStored();
+      if (epoch !== generation || checkExpiry()) return;
+      storage.removeItem(STORAGE_KEY);
+      if (storage.getItem(STORAGE_KEY) !== null) throw new Error('Recovery removal failed.');
       emit({
         selected,
+        subjects: resetSubjects(),
         pending: null,
         message: 'Case creation confirmed. The returned case is selected.',
-        sending: false,
       });
-      await load('cases');
+      await Promise.all([load('cases'), loadSubjects('samples'), loadSubjects('analysis-units')]);
     } catch (error) {
-      if (epoch !== generation) return;
+      if (epoch !== generation || checkExpiry()) return;
       failure(error, { sending: false });
-      emit({
-        message:
-          'Creation is not confirmed. The saved command and key are unchanged. Reconnect if needed, then explicitly replay it.',
-      });
+      if (state.auth === 'ready')
+        emit({
+          message:
+            'Creation is not confirmed. The saved command and key are unchanged. Reconnect if needed, then explicitly replay it.',
+        });
     } finally {
       locked = false;
       if (epoch === generation && state.sending) emit({ sending: false });
@@ -327,15 +597,95 @@ export function createWorkspaceController({
       if (p.status === 'ready' && p.history.length)
         return load(kind, p.history.at(-1), p.history.slice(0, -1));
     },
-    select(row) {
-      if (!checkExpiry() && state.auth === 'ready' && state.cases.items.includes(row))
-        emit({ selected: row, message: 'Case selected.' });
+    async select(row) {
+      if (locked || checkExpiry() || state.auth !== 'ready' || !state.cases.items.includes(row))
+        return;
+      emit({ selected: row, subjects: resetSubjects(), message: 'Case selected.', error: '' });
+      await Promise.all([loadSubjects('samples'), loadSubjects('analysis-units')]);
+    },
+    refreshSubjects(kind) {
+      const value = state.subjects[subjectKey(kind)];
+      return loadSubjects(kind, value.after, value.history);
+    },
+    nextSubjects(kind) {
+      const value = state.subjects[subjectKey(kind)];
+      if (value.status === 'ready' && value.next_after)
+        return loadSubjects(kind, value.next_after, [...value.history, value.after]);
+    },
+    previousSubjects(kind) {
+      const value = state.subjects[subjectKey(kind)];
+      if (value.status === 'ready' && value.history.length)
+        return loadSubjects(kind, value.history.at(-1), value.history.slice(0, -1));
+    },
+    selectSample(row) {
+      if (
+        !checkExpiry() &&
+        state.auth === 'ready' &&
+        state.selected &&
+        state.subjects.samples.items.includes(row)
+      )
+        emit({
+          subjects: { ...state.subjects, selectedSample: row },
+          message: 'Sample selected.',
+          error: '',
+        });
+    },
+    selectUnit(row) {
+      if (
+        !checkExpiry() &&
+        state.auth === 'ready' &&
+        state.selected &&
+        state.subjects.units.items.includes(row)
+      )
+        emit({
+          subjects: { ...state.subjects, selectedUnit: row },
+          message: 'Analysis unit selected.',
+          error: '',
+        });
+    },
+    registerSample(input) {
+      return createSubject('sample', input);
+    },
+    createUnit(input) {
+      return createSubject('unit', input);
+    },
+    replaySubject() {
+      if (state.subjectPending) return sendSubject(state.subjectPending);
+    },
+    discardSubject() {
+      if (locked || checkExpiry() || state.auth !== 'ready') return;
+      subjectDiscardRequired = true;
+      try {
+        storage.removeItem(SUBJECT_STORAGE_KEY);
+        if (storage.getItem(SUBJECT_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        subjectDiscardRequired = false;
+        emit({
+          subjectPending: null,
+          subjectRecovery: 'ready',
+          message: 'Local recovery removed. This does not undo any committed server operation.',
+          error: '',
+        });
+      } catch {
+        emit({
+          subjectRecovery: 'unavailable',
+          message: '',
+          error:
+            'Local recovery could not be removed. Recheck storage to finish the requested discard.',
+        });
+      }
+    },
+    recheckSubjectStorage() {
+      if (locked || checkExpiry() || state.auth !== 'ready') return;
+      if (clearRecoveryRequired) return connect();
+      emit({ ...restoreSubject(scope()), error: '', message: '' });
     },
     async create(profile, title) {
       if (
         locked ||
         checkExpiry() ||
         state.pending ||
+        state.subjectPending ||
+        state.subjectRecovery !== 'ready' ||
         state.recovery !== 'ready' ||
         state.auth !== 'ready' ||
         !state.profiles.items.includes(profile)
@@ -387,6 +737,9 @@ export function createWorkspaceController({
         cases: page(),
         profiles: page(),
         selected: null,
+        subjects: resetSubjects(),
+        subjectPending: null,
+        subjectRecovery: 'unknown',
         pending: null,
         recovery: 'unknown',
         message: '',
