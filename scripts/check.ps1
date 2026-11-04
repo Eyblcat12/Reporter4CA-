@@ -196,6 +196,8 @@ if (-not $SkipBackend) {
         "tests.test_malware_analysis_review.ReviewCommandTests"
         "tests.test_malware_analysis_review_http_protocol"
         "tests.test_malware_analysis_manual_evidence_protocol"
+        "tests.test_malware_analysis_reviewed_manual_protocol"
+        "tests.test_malware_analysis_reviewed_manual_capture.ReviewedManualCaptureModelsTests"
         "tests.test_malware_analysis_case_intake_protocol"
         "tests.test_malware_analysis_case_profile"
         "tests.test_malware_analysis_case_creation_models"

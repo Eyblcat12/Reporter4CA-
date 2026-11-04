@@ -43,9 +43,10 @@ def main() -> int:
         ["--case-subjects"],
         ["--evidence-discovery"],
         ["--manual-bases"],
+        ["--reviewed-manual"],
     ):
         print(
-            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases]",
+            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases|--reviewed-manual]",
             file=sys.stderr,
         )
         return 2
@@ -53,8 +54,11 @@ def main() -> int:
     case_subjects = sys.argv[1:] == ["--case-subjects"]
     evidence_discovery = sys.argv[1:] == ["--evidence-discovery"]
     manual_bases = sys.argv[1:] == ["--manual-bases"]
+    reviewed_manual = sys.argv[1:] == ["--reviewed-manual"]
     selected_module = (
-        "tests.test_malware_analysis_manual_bases_http"
+        "tests.test_malware_analysis_reviewed_manual_http"
+        if reviewed_manual
+        else "tests.test_malware_analysis_manual_bases_http"
         if manual_bases
         else "tests.test_malware_analysis_evidence_discovery_http"
         if evidence_discovery
@@ -65,6 +69,8 @@ def main() -> int:
         else MODULE
     )
     selected_modules = [selected_module]
+    if reviewed_manual:
+        selected_modules.append("tests.test_malware_analysis_reviewed_manual_capture")
     if manual_bases:
         selected_modules.append("tests.test_malware_analysis_manual_bases")
     if evidence_discovery:
@@ -121,7 +127,9 @@ def main() -> int:
         and unchanged
     )
     receipt = {
-        "suite": "manual-bases-tls"
+        "suite": "reviewed-manual-tls"
+        if reviewed_manual
+        else "manual-bases-tls"
         if manual_bases
         else "evidence-discovery-tls"
         if evidence_discovery
@@ -148,7 +156,9 @@ def main() -> int:
     directory = ROOT / ".verification/malware-analysis"
     directory.mkdir(parents=True, exist_ok=True)
     stem = directory / (
-        "manual-bases-tls-qualification"
+        "reviewed-manual-tls-qualification"
+        if reviewed_manual
+        else "manual-bases-tls-qualification"
         if manual_bases
         else "evidence-discovery-tls-qualification"
         if evidence_discovery
