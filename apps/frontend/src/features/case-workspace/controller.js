@@ -23,6 +23,15 @@ import {
 import { parseEvidencePage } from './evidence-protocol.js';
 import { parseDraftPage, parseDraftMetadata, parseDraftView } from './draft-protocol.js';
 import {
+  REVIEW_STORAGE_KEY,
+  copyReviewInput,
+  prepareReviewAction,
+  parseReviewPending,
+  reviewActionBody,
+  reviewActionPath,
+  parseReviewActionReceipt,
+} from './review-action-protocol.js';
+import {
   MANUAL_STORAGE_KEY,
   copyManualInput,
   manualImportBlockReason,
@@ -83,6 +92,9 @@ export function createWorkspaceController({
     subjectRecovery: 'unknown',
     manualPending: null,
     manualRecovery: 'unknown',
+    reviewPending: null,
+    reviewRecovery: 'unknown',
+    reviewReceipt: null,
     pending: null,
     recovery: 'unknown',
     sending: false,
@@ -106,7 +118,8 @@ export function createWorkspaceController({
     verifiedSessionCsrf = null;
   let clearRecoveryRequired = false,
     subjectDiscardRequired = false,
-    manualDiscardRequired = false;
+    manualDiscardRequired = false,
+    reviewDiscardRequired = false;
   const emit = (patch) => {
     state = { ...state, ...patch };
     listeners.forEach((fn) => fn());
@@ -124,7 +137,9 @@ export function createWorkspaceController({
     storage.removeItem(STORAGE_KEY);
     storage.removeItem(SUBJECT_STORAGE_KEY);
     storage.removeItem(MANUAL_STORAGE_KEY);
+    storage.removeItem(REVIEW_STORAGE_KEY);
     if (
+      storage.getItem(REVIEW_STORAGE_KEY) !== null ||
       storage.getItem(MANUAL_STORAGE_KEY) !== null ||
       storage.getItem(STORAGE_KEY) !== null ||
       storage.getItem(SUBJECT_STORAGE_KEY) !== null
@@ -159,6 +174,7 @@ export function createWorkspaceController({
       draftDetail: emptyDraftDetail(),
       manualBases: evidencePage(),
       manualReceipt: null,
+      reviewReceipt: null,
       sending: false,
       message: '',
       error:
@@ -516,6 +532,46 @@ export function createWorkspaceController({
     }
   }
 
+  function restoreReview(authScope) {
+    let previous = null;
+    try {
+      if (state.reviewPending)
+        previous = parseReviewPending(JSON.stringify(state.reviewPending), authScope);
+    } catch {
+      /* A different HUMAN never inherits the original intent. */
+    }
+    try {
+      if (reviewDiscardRequired) {
+        storage.removeItem(REVIEW_STORAGE_KEY);
+        if (storage.getItem(REVIEW_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        reviewDiscardRequired = false;
+        previous = null;
+      }
+      const raw = storage.getItem(REVIEW_STORAGE_KEY);
+      let pending = previous;
+      if (raw !== null) {
+        try {
+          const restored = parseReviewPending(raw, authScope);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(restored))
+            return { reviewPending: previous, reviewRecovery: 'unavailable' };
+          pending = restored;
+        } catch {
+          // A known uncertain intent must survive storage corruption until explicit discard.
+          if (previous) return { reviewPending: previous, reviewRecovery: 'unavailable' };
+          storage.removeItem(REVIEW_STORAGE_KEY);
+          if (storage.getItem(REVIEW_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        }
+      }
+      if (pending && JSON.stringify(pending) !== raw) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(REVIEW_STORAGE_KEY, saved);
+        if (storage.getItem(REVIEW_STORAGE_KEY) !== saved) throw new Error('Recovery changed.');
+      }
+      return { reviewPending: pending, reviewRecovery: 'ready' };
+    } catch {
+      return { reviewPending: previous, reviewRecovery: 'unavailable' };
+    }
+  }
   function restoreManual(authScope) {
     let previous = null;
     try {
@@ -620,6 +676,7 @@ export function createWorkspaceController({
     return false;
   }
   function manualLaneClear() {
+    if (!reviewLaneClear()) return false;
     if (
       state.manualPending ||
       state.manualRecovery !== 'ready' ||
@@ -643,6 +700,7 @@ export function createWorkspaceController({
   }
   function manualOtherLanesReady() {
     return (
+      reviewLaneClear() &&
       !state.pending &&
       !state.subjectPending &&
       state.recovery === 'ready' &&
@@ -652,6 +710,220 @@ export function createWorkspaceController({
       storage.getItem(STORAGE_KEY) === null &&
       storage.getItem(SUBJECT_STORAGE_KEY) === null
     );
+  }
+  function reviewLaneClear() {
+    if (
+      state.reviewPending ||
+      state.reviewRecovery !== 'ready' ||
+      reviewDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return false;
+    try {
+      if (storage.getItem(REVIEW_STORAGE_KEY) === null) return true;
+      emit({
+        ...restoreReview(scope()),
+        error: 'Resolve the saved draft action before sending another command.',
+      });
+    } catch {
+      emit({
+        reviewRecovery: 'unavailable',
+        error: 'Recheck draft action recovery before continuing.',
+      });
+    }
+    return false;
+  }
+  function reviewOtherLanesReady() {
+    return (
+      !state.pending &&
+      !state.subjectPending &&
+      !state.manualPending &&
+      state.recovery === 'ready' &&
+      state.subjectRecovery === 'ready' &&
+      state.manualRecovery === 'ready' &&
+      !clearRecoveryRequired &&
+      !subjectDiscardRequired &&
+      !manualDiscardRequired &&
+      storage.getItem(STORAGE_KEY) === null &&
+      storage.getItem(SUBJECT_STORAGE_KEY) === null &&
+      storage.getItem(MANUAL_STORAGE_KEY) === null
+    );
+  }
+  async function sendReviewAction(operation, input, replay = false) {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      !state.selected ||
+      state.reviewRecovery !== 'ready' ||
+      reviewDiscardRequired
+    )
+      return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      operationCsrf = verifiedSessionCsrf;
+    const selectedScope = {
+      ...scope(),
+      customer_id: state.selected.customer_id,
+      case_id: state.selected.case_id,
+    };
+    const current = () =>
+      epoch === generation &&
+      caseEpoch === caseGeneration &&
+      !checkExpiry() &&
+      manualSessionCurrent() &&
+      state.selected?.case_id === selectedScope.case_id &&
+      state.selected?.customer_id === selectedScope.customer_id;
+    const row = state.drafts.selected,
+      detail = state.draftDetail;
+    let pending = state.reviewPending,
+      saved = false;
+    if (!replay && pending) return;
+    locked = true;
+    emit({
+      sending: true,
+      error: '',
+      message: 'Checking the selected draft action…',
+      reviewReceipt: null,
+    });
+    try {
+      const copied = copyReviewInput(input, replay ? pending?.operation : operation);
+      if (!reviewOtherLanesReady())
+        throw new Error('Resolve other saved commands before a draft action.');
+      if (replay) {
+        pending = parseReviewPending(JSON.stringify(pending), selectedScope);
+        if (storage.getItem(REVIEW_STORAGE_KEY) !== JSON.stringify(pending))
+          throw new Error('Draft action recovery changed. Reconnect before replay.');
+      } else {
+        if (
+          state.selected.state === 'archived' ||
+          state.drafts.status !== 'ready' ||
+          !state.drafts.items.includes(row) ||
+          detail.status !== 'ready' ||
+          detail.value?.draft_id !== row?.draft_id ||
+          detail.value?.draft_digest !== row.draft_digest ||
+          detail.value?.evidence_set_digest !== row.evidence_set_digest ||
+          detail.value?.analysis_revision_decimal !== row.analysis_revision_decimal
+        )
+          throw new Error('Select the exact current guarded draft before acting.');
+        if (
+          operation === 'submit'
+            ? detail.value.state !== 'proposed' || detail.mode !== 'content'
+            : detail.value.state !== 'in_review' ||
+              (operation === 'accept' && detail.mode !== 'content')
+        )
+          throw new Error('Refresh and inspect the required draft content/state before acting.');
+        if (
+          operation !== 'submit' &&
+          detail.mode === 'content' &&
+          detail.value.contributor_principal_ids.includes(selectedScope.principal_id)
+        )
+          throw new Error('An independent reviewer is required.');
+        if (storage.getItem(REVIEW_STORAGE_KEY) !== null)
+          throw new Error('Draft action recovery changed. Reconnect before creating an action.');
+        const prepared = await prepareReviewAction(
+          selectedScope,
+          row,
+          operation,
+          copied,
+          randomUUID,
+          hashBytes,
+        );
+        if (!current()) return;
+        if (
+          state.drafts.selected !== row ||
+          state.draftDetail !== detail ||
+          !state.drafts.items.includes(row) ||
+          !reviewOtherLanesReady()
+        )
+          throw new Error('Draft selection or recovery changed while preparing the action.');
+        if (storage.getItem(REVIEW_STORAGE_KEY) !== null)
+          throw new Error('Draft action recovery changed while preparing the action.');
+        pending = prepared.pending;
+        emit({ reviewPending: pending });
+        try {
+          storage.setItem(REVIEW_STORAGE_KEY, JSON.stringify(pending));
+          if (storage.getItem(REVIEW_STORAGE_KEY) !== JSON.stringify(pending))
+            throw new Error('Recovery readback failed.');
+        } catch {
+          emit({ reviewRecovery: 'unavailable' });
+          throw new Error('Draft action was not sent: original intent could not be saved.');
+        }
+      }
+      saved = true;
+      const body = await reviewActionBody(pending, copied, hashBytes);
+      if (!current()) return;
+      if (
+        !reviewOtherLanesReady() ||
+        (!replay && (state.drafts.selected !== row || state.draftDetail !== detail))
+      )
+        throw new Error('Draft selection or other recovery changed before sending.');
+      if (storage.getItem(REVIEW_STORAGE_KEY) !== JSON.stringify(pending))
+        throw new Error('Draft action recovery changed before sending.');
+      emit({ message: 'Sending the original draft action…' });
+      const receipt = await api(reviewActionPath(pending), {
+        method: 'POST',
+        body,
+        limit: 65536,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': operationCsrf,
+          'X-Request-ID': pending.request_id,
+          'Idempotency-Key': pending.idempotency_key,
+        },
+        responseParser: (raw) => parseReviewActionReceipt(raw, pending),
+      });
+      if (!current()) return;
+      if (storage.getItem(REVIEW_STORAGE_KEY) !== JSON.stringify(pending))
+        throw new Error(
+          'The response arrived but the saved intent changed. Keep the original recovery.',
+        );
+      storage.removeItem(REVIEW_STORAGE_KEY);
+      if (storage.getItem(REVIEW_STORAGE_KEY) !== null)
+        throw new Error('The response arrived but recovery could not be removed.');
+      emit({
+        reviewPending: null,
+        reviewReceipt: {
+          ...receipt,
+          operation: pending.operation,
+          audience: pending.audience,
+          case_id: pending.case_id,
+        },
+        reviewRecovery: 'ready',
+        draftDetail: emptyDraftDetail(),
+        message:
+          'Draft action confirmed by the server. Refresh the recorded draft before another action.',
+        error: '',
+      });
+      await loadDrafts();
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) expired();
+      else {
+        try {
+          const raw = storage.getItem(REVIEW_STORAGE_KEY);
+          if (raw !== (pending ? JSON.stringify(pending) : null))
+            emit({ reviewRecovery: 'unavailable' });
+        } catch {
+          emit({ reviewRecovery: 'unavailable' });
+        }
+        emit({
+          error:
+            error.status === 409
+              ? 'Draft action conflict. Keep the original pins and request; inspect current state without replacing recovery.'
+              : error.status === 403 || error.status === 404
+                ? 'This draft action is unavailable with current case, source or independent-review rights.'
+                : error.message || 'Unable to confirm the draft action.',
+          message:
+            saved || state.reviewPending
+              ? 'Confirmation is uncertain. Explicit replay uses the original pins, request and exact original reason; discard only removes local recovery.'
+              : '',
+        });
+      }
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
   }
   async function submitManual(file, input, creating) {
     if (
@@ -688,6 +960,7 @@ export function createWorkspaceController({
       sending: true,
       error: '',
       manualReceipt: null,
+      reviewReceipt: null,
       message: 'Checking the selected evidence file…',
     });
     try {
@@ -967,6 +1240,7 @@ export function createWorkspaceController({
       draftDetail: emptyDraftDetail(),
       manualBases: evidencePage(),
       manualReceipt: null,
+      reviewReceipt: null,
       sending: false,
       message: '',
       error: '',
@@ -1035,6 +1309,9 @@ export function createWorkspaceController({
       const manualRecovered = clearRecoveryRequired
         ? { manualPending: null, manualRecovery: 'unavailable' }
         : restoreManual(selectedScope);
+      const reviewRecovered = clearRecoveryRequired
+        ? { reviewPending: null, reviewRecovery: 'unavailable' }
+        : restoreReview(selectedScope);
       emit({
         context,
         session,
@@ -1042,6 +1319,7 @@ export function createWorkspaceController({
         recovery,
         ...recovered,
         ...manualRecovered,
+        ...reviewRecovered,
         auth: 'ready',
         message,
         error: '',
@@ -1078,6 +1356,7 @@ export function createWorkspaceController({
       draftDetail: emptyDraftDetail(),
       manualBases: evidencePage(),
       manualReceipt: null,
+      reviewReceipt: null,
       session: null,
       message: '',
       error: '',
@@ -1146,6 +1425,7 @@ export function createWorkspaceController({
         draftDetail: emptyDraftDetail(),
         manualBases: evidencePage(),
         manualReceipt: null,
+        reviewReceipt: null,
         pending: null,
         message: 'Case creation confirmed. The returned case is selected.',
       });
@@ -1202,6 +1482,7 @@ export function createWorkspaceController({
         draftDetail: emptyDraftDetail(),
         manualBases: evidencePage(),
         manualReceipt: null,
+        reviewReceipt: null,
         message: 'Case selected.',
         error: '',
       });
@@ -1275,6 +1556,38 @@ export function createWorkspaceController({
       }
     },
 
+    createReviewAction(operation, input) {
+      return sendReviewAction(operation, input);
+    },
+    replayReviewAction(input) {
+      if (state.reviewPending) return sendReviewAction(state.reviewPending.operation, input, true);
+    },
+    recheckReviewStorage() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      if (clearRecoveryRequired) return connect();
+      emit({ ...restoreReview(scope()), error: '', message: '' });
+    },
+    discardReviewAction() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      reviewDiscardRequired = true;
+      try {
+        storage.removeItem(REVIEW_STORAGE_KEY);
+        if (storage.getItem(REVIEW_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        reviewDiscardRequired = false;
+        emit({
+          reviewPending: null,
+          reviewRecovery: 'ready',
+          error: '',
+          message:
+            'Local draft action recovery removed. This does not undo a committed server action.',
+        });
+      } catch {
+        emit({
+          reviewRecovery: 'unavailable',
+          error: 'Recovery could not be removed. Recheck storage to finish discard.',
+        });
+      }
+    },
     refreshDrafts() {
       return loadDrafts(state.drafts.after, state.drafts.history);
     },
@@ -1475,10 +1788,13 @@ export function createWorkspaceController({
         draftDetail: emptyDraftDetail(),
         manualBases: evidencePage(),
         manualReceipt: null,
+        reviewReceipt: null,
         subjectPending: null,
         subjectRecovery: 'unknown',
         manualPending: null,
         manualRecovery: 'unknown',
+        reviewPending: null,
+        reviewRecovery: 'unknown',
         pending: null,
         recovery: 'unknown',
         message: '',
@@ -1522,6 +1838,7 @@ export function createWorkspaceController({
         draftDetail: emptyDraftDetail(),
         manualBases: evidencePage(),
         manualReceipt: null,
+        reviewReceipt: null,
         message: '',
         error: '',
         sending: false,

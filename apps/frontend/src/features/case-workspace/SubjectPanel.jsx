@@ -156,6 +156,8 @@ export function SubjectPanel({ controller, state }) {
     state.sending ||
     !!state.pending ||
     !!state.manualPending ||
+    !!state.reviewPending ||
+    (state.reviewRecovery != null && state.reviewRecovery !== 'ready') ||
     (state.manualRecovery != null && state.manualRecovery !== 'ready') ||
     !!pending ||
     state.subjectRecovery !== 'ready' ||
@@ -183,6 +185,12 @@ export function SubjectPanel({ controller, state }) {
   return (
     <section className="panel" aria-labelledby="subjects-heading">
       <h2 id="subjects-heading">Case subjects</h2>
+      {(state.reviewPending ||
+        (state.reviewRecovery != null && state.reviewRecovery !== 'ready')) && (
+        <p role="status">
+          Resolve draft review recovery before creating or replaying subject commands.
+        </p>
+      )}
       <p>
         Register sample metadata, then explicitly create an analysis unit. Metadata is not a malware
         verdict.
@@ -230,7 +238,12 @@ export function SubjectPanel({ controller, state }) {
             <button
               type="button"
               className="primary"
-              disabled={state.sending || state.subjectRecovery !== 'ready'}
+              disabled={
+                state.sending ||
+                state.subjectRecovery !== 'ready' ||
+                !!state.reviewPending ||
+                (state.reviewRecovery != null && state.reviewRecovery !== 'ready')
+              }
               onClick={() => controller.replaySubject()}
             >
               Replay saved subject command

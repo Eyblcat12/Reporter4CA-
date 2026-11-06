@@ -368,3 +368,17 @@ footer {
     min-width: 0;
   }
 }
+
+.review-actions textarea {
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+.review-actions input[type='checkbox'] {
+  width: auto;
+  min-height: auto;
+}

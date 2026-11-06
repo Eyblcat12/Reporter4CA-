@@ -356,3 +356,20 @@ describe('subject command recovery', () => {
     ).toContain(id(9));
   });
 });
+
+describe('review recovery cross-lane visibility', () => {
+  it.each([{ reviewPending: { request_id: id(99) } }, { reviewRecovery: 'unavailable' }])(
+    'blocks subject replay until review recovery is resolved: %j',
+    (override) => {
+      const { controller } = setup({
+        subjectPending: { case_id: id(3), operation: 'sample' },
+        ...override,
+      });
+      const replay = screen.getByRole('button', { name: 'Replay saved subject command' });
+      expect(replay.disabled).toBe(true);
+      fireEvent.click(replay);
+      expect(controller.replaySubject).not.toHaveBeenCalled();
+      expect(screen.getByText(/Resolve draft review recovery before/)).toBeTruthy();
+    },
+  );
+});

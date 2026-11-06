@@ -45,9 +45,10 @@ def main() -> int:
         ["--manual-bases"],
         ["--reviewed-manual"],
         ["--draft-index"],
+        ["--review-actions"],
     ):
         print(
-            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases|--reviewed-manual|--draft-index]",
+            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases|--reviewed-manual|--draft-index|--review-actions]",
             file=sys.stderr,
         )
         return 2
@@ -57,8 +58,11 @@ def main() -> int:
     manual_bases = sys.argv[1:] == ["--manual-bases"]
     reviewed_manual = sys.argv[1:] == ["--reviewed-manual"]
     draft_index = sys.argv[1:] == ["--draft-index"]
+    review_actions = sys.argv[1:] == ["--review-actions"]
     selected_module = (
-        "tests.test_malware_analysis_draft_discovery_http"
+        "tests.test_malware_analysis_review_actions_workspace"
+        if review_actions
+        else "tests.test_malware_analysis_draft_discovery_http"
         if draft_index
         else "tests.test_malware_analysis_reviewed_manual_http"
         if reviewed_manual
@@ -133,7 +137,9 @@ def main() -> int:
         and unchanged
     )
     receipt = {
-        "suite": "draft-index-tls"
+        "suite": "review-actions-workspace-tls"
+        if review_actions
+        else "draft-index-tls"
         if draft_index
         else "reviewed-manual-tls"
         if reviewed_manual
@@ -164,7 +170,9 @@ def main() -> int:
     directory = ROOT / ".verification/malware-analysis"
     directory.mkdir(parents=True, exist_ok=True)
     stem = directory / (
-        "draft-index-tls-qualification"
+        "review-actions-workspace-tls-qualification"
+        if review_actions
+        else "draft-index-tls-qualification"
         if draft_index
         else "reviewed-manual-tls-qualification"
         if reviewed_manual

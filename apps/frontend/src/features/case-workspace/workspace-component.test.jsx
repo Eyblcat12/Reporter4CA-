@@ -403,3 +403,19 @@ describe('parent-owned evidence workspace integration', () => {
     expectNoWorkspaceMutation(controller);
   });
 });
+
+describe('unselected subject recovery respects draft action lane', () => {
+  it.each([
+    { reviewPending: { operation: 'submit', case_id: id(4) } },
+    { reviewRecovery: 'unavailable' },
+  ])('keeps replay disabled before original case selection: %j', (override) => {
+    const { controller } = setup(null, {
+      subjectPending: { case_id: id(4), operation: 'sample' },
+      ...override,
+    });
+    const replay = screen.getByRole('button', { name: 'Replay saved subject command' });
+    expect(replay.disabled).toBe(true);
+    fireEvent.click(replay);
+    expect(controller.replaySubject).not.toHaveBeenCalled();
+  });
+});

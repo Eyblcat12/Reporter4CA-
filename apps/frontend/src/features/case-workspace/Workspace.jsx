@@ -4,6 +4,7 @@ import { SubjectPanel } from './SubjectPanel.jsx';
 import { EvidencePanel } from './EvidencePanel.jsx';
 import { ManualEvidencePanel } from './ManualEvidencePanel.jsx';
 import { DraftPanel } from './DraftPanel.jsx';
+import { ReviewActions } from './ReviewActions.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -77,6 +78,8 @@ function WorkspaceView({ controller, state }) {
     !!state.pending ||
     !!state.subjectPending ||
     !!state.manualPending ||
+    !!state.reviewPending ||
+    (state.reviewRecovery != null && state.reviewRecovery !== 'ready') ||
     (state.manualRecovery != null && state.manualRecovery !== 'ready') ||
     state.sending ||
     state.recovery !== 'ready' ||
@@ -186,7 +189,12 @@ function WorkspaceView({ controller, state }) {
             </p>
             <button
               type="button"
-              disabled={state.sending || state.subjectRecovery !== 'ready'}
+              disabled={
+                state.sending ||
+                state.subjectRecovery !== 'ready' ||
+                !!state.reviewPending ||
+                (state.reviewRecovery != null && state.reviewRecovery !== 'ready')
+              }
               onClick={() => controller.replaySubject()}
             >
               Replay saved subject command
@@ -342,6 +350,11 @@ function WorkspaceView({ controller, state }) {
                   state={state}
                 />
               )}
+              <ReviewActions
+                key={`review:${state.session?.principal_id}:${state.selected?.case_id}:${state.drafts?.selected?.draft_id}:${state.draftDetail?.status}:${state.draftDetail?.mode}:${state.draftDetail?.value?.state}`}
+                controller={controller}
+                state={state}
+              />
             </div>
             <aside className="panel" aria-labelledby="create-heading">
               <h2 id="create-heading">Tạo case mới</h2>

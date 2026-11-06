@@ -29,7 +29,9 @@ def main():
     parser.add_argument("--dependency-root", type=Path, required=True)
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--draft-view", action="store_true")
+    parser.add_argument("--review-actions", action="store_true")
     args = parser.parse_args()
+    args.draft_view = args.draft_view or args.review_actions
     if (
         os.environ.get("ANALYSIS_TEST_DB_ACK") != "fixture-only"
         or os.environ.get("ANALYSIS_BOOTSTRAP_TLS_ACK") != "fixture-only"
@@ -106,6 +108,12 @@ def main():
 
         fixture_type = DraftIndexTLSFixture
         browser_script = ROOT / "apps/frontend/scripts/verify-workspace-draft-browser.mjs"
+        if args.review_actions:
+            from tests.test_malware_analysis_review_actions_workspace import ReviewActionsTLSFixture
+
+            fixture_type = ReviewActionsTLSFixture
+            browser_script = ROOT / "apps/frontend/scripts/verify-workspace-review-actions.mjs"
+            pinned_paths.append(ROOT / "tests/test_malware_analysis_review_actions_workspace.py")
         pinned_paths.extend(
             [
                 browser_script,
@@ -129,6 +137,10 @@ def main():
             draft_holder.setUp()
             holder = draft_holder.h
             seeded = asyncio.run(draft_holder.make_draft())
+            if args.review_actions:
+                reviewer_id, reviewer_subject = draft_holder.provision_reviewer(seeded["case"])
+                second = draft_holder.seed_draft(seeded["case"])
+                draft_holder.submit(second)
         else:
             holder = fixture.InstalledBootstrapTLSPostgresTests()
             holder.addCleanup = cleanups.addCleanup
@@ -179,7 +191,7 @@ def main():
                 holder.host.workspace_reader
             ),
         )
-        if args.draft_view:
+        if args.draft_view and not args.review_actions:
             original_app = app
             content_path = f"/cases/{seeded['case']['case_id']}/drafts/{seeded['draft'].draft_id}"
             content_reads = 0
@@ -198,6 +210,42 @@ def main():
                 await original_app(scope, receive, send)
 
             app = revoke_before_final_content
+        if args.review_actions:
+            original_app = app
+            switched = quarantined = False
+            reject_path = (
+                f"/cases/{seeded['case']['case_id']}/drafts/{second['draft'].draft_id}/decisions"
+            )
+
+            async def observe_review_flow(scope, receive, send):
+                nonlocal switched, quarantined
+                status = None
+
+                async def observed_send(message):
+                    nonlocal status
+                    if message["type"] == "http.response.start":
+                        status = message["status"]
+                    await send(message)
+
+                if (
+                    scope.get("type") == "http"
+                    and scope.get("method") == "POST"
+                    and scope.get("path") == reject_path
+                    and not quarantined
+                ):
+                    holder.admin.execute(
+                        "UPDATE malware_analysis.evidence_artifact SET availability='quarantined',custody_revision=custody_revision+1 WHERE id=%s",
+                        (second["evidence_id"],),
+                    )
+                    quarantined = True
+                await original_app(scope, receive, observed_send)
+                if scope.get("path") == "/session/logout" and status == 204 and not switched:
+                    # Synthetic IdP changes subject only after confirmed author logout.
+                    # Next signed login resolves the different provisioned DB HUMAN.
+                    holder.browser.subject = reviewer_subject
+                    switched = True
+
+            app = observe_review_flow
         with tempfile.TemporaryDirectory(
             prefix="workspace-local-tls-", dir=args.artifacts.parent
         ) as temporary:
@@ -273,6 +321,12 @@ def main():
                     analysis_revision_decimal=str(seeded["draft"].analysis_revision),
                     summary=seeded["content"].summary.text,
                 )
+            if args.review_actions:
+                data["expected"].update(
+                    second_draft_id=second["draft"].draft_id,
+                    author_principal_id=holder.grantee,
+                    reviewer_principal_id=reviewer_id,
+                )
             input_path = args.artifacts / "browser-input.json"
             input_path.write_text(json.dumps(data), encoding="utf-8")
             permitted = {
@@ -330,7 +384,7 @@ def main():
                 synthetic_local_https_certificate=True,
                 mvp_ready=False,
             )
-            if args.draft_view:
+            if args.draft_view and not args.review_actions:
                 result.update(
                     actual_service_created_draft=True,
                     draft_count=holder.admin.execute(
@@ -351,12 +405,50 @@ def main():
                     raise RuntimeError(
                         "Exactly one genuine draft/ledger and three explicit reads required"
                     )
+            if args.review_actions:
+                approved = holder.admin.execute(
+                    "SELECT body_json,content_digest FROM malware_analysis.approved_analysis_snapshot WHERE workspace_id=%s AND customer_id=%s AND case_id=%s AND id=%s",
+                    (
+                        holder.workspace,
+                        holder.customer,
+                        seeded["case"]["case_id"],
+                        result["accepted_snapshot_id"],
+                    ),
+                ).fetchone()
+                decisions = holder.admin.execute(
+                    "SELECT draft_revision_id::text,reviewer_id::text,decision FROM malware_analysis.approval_decision WHERE workspace_id=%s AND customer_id=%s AND case_id=%s ORDER BY decision",
+                    (holder.workspace, holder.customer, seeded["case"]["case_id"]),
+                ).fetchall()
+                expected_decisions = [
+                    (seeded["draft"].draft_id, reviewer_id, "accepted"),
+                    (second["draft"].draft_id, reviewer_id, "rejected"),
+                ]
+                if (
+                    decisions != expected_decisions
+                    or approved is None
+                    or approved[1] != result["accepted_content_digest"]
+                    or approved[0]["review"]["reviewer_id"] != reviewer_id
+                    or approved[0]["review"]["contributor_principal_ids"] != [holder.grantee]
+                    or not switched
+                    or not quarantined
+                ):
+                    raise RuntimeError("Actual independent approval/rejection proof refused")
+                from core.malware_analysis.domain import canonical_digest
+
+                if canonical_digest(approved[0]) != approved[1]:
+                    raise RuntimeError("Actual snapshot digest mismatch")
+                result.update(
+                    actual_independent_humans=True,
+                    actual_approval_snapshot_verified=True,
+                    actual_metadata_rejection_after_quarantine=True,
+                )
             if result["analysis_case_count"] != 1 or result["creation_origin_count"] != 1:
                 raise RuntimeError("Exactly one committed case required")
+            expected_subjects = 2 if args.review_actions else 1
             if (
-                result["sample_count"] != 1
-                or result["analysis_unit_count"] != 1
-                or result["evidence_count"] != 1
+                result["sample_count"] != expected_subjects
+                or result["analysis_unit_count"] != expected_subjects
+                or result["evidence_count"] != expected_subjects
             ):
                 raise RuntimeError("One asserted sample/unit and one actual inert capture required")
 

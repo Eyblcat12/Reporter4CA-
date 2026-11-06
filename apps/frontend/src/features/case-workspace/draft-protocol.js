@@ -284,6 +284,26 @@ function metadataDTO(value) {
     state: value.state,
   };
 }
+// Fixed receipt reader for command responses. It does not grant mutation authority.
+export function parseDraftReceipt(raw, pins) {
+  shape(pins, ['draft_id', 'analysis_revision_decimal', 'draft_digest', 'evidence_set_digest']);
+  need(
+    uuid(pins.draft_id) &&
+      decimal(pins.analysis_revision_decimal, true) &&
+      digest(pins.draft_digest) &&
+      digest(pins.evidence_set_digest),
+  );
+  const value = rawDraftJSON(raw);
+  shape(value, ['draft_id', 'analysis_revision', 'draft_digest', 'evidence_set_digest', 'state']);
+  need(
+    value.draft_id === pins.draft_id &&
+      integer(value.analysis_revision, true) === pins.analysis_revision_decimal &&
+      value.draft_digest === pins.draft_digest &&
+      value.evidence_set_digest === pins.evidence_set_digest &&
+      STATES.includes(value.state),
+  );
+  return Object.freeze(metadataDTO(value));
+}
 export function parseDraftMetadata(raw, scope, selectedRow) {
   const value = rawDraftJSON(raw);
   shape(value, ['draft_id', 'analysis_revision', 'draft_digest', 'evidence_set_digest', 'state']);

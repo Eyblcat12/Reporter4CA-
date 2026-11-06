@@ -335,6 +335,8 @@ describe('manual source terms and deliberate capture', () => {
       { sending: true },
       { pending: { request_id: id(9) } },
       { subjectPending: { request_id: id(9) } },
+      { reviewPending: { request_id: id(9) } },
+      { reviewRecovery: 'unavailable' },
       { recovery: 'unknown' },
       { subjectRecovery: 'unavailable' },
       { manualRecovery: 'unavailable' },
@@ -400,6 +402,8 @@ describe('manual file-reselection recovery', () => {
       { subjectRecovery: 'unknown' },
       { pending: { request_id: id(9) } },
       { subjectPending: { request_id: id(9) } },
+      { reviewPending: { request_id: id(9) } },
+      { reviewRecovery: 'unavailable' },
     ]) {
       const { controller, unmount } = setup({ manualPending: pending, ...override });
       expect(

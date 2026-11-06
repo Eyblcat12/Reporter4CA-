@@ -201,11 +201,17 @@ function ManualPanelView({ controller, state }) {
   const page = state.manualBases,
     pending = state.manualPending;
   const archived = state.selected?.state === 'archived';
-  const busy = state.auth !== 'ready' || state.sending || !!state.pending || !!state.subjectPending;
+  const busy =
+    state.auth !== 'ready' ||
+    state.sending ||
+    !!state.pending ||
+    !!state.subjectPending ||
+    !!state.reviewPending;
   const storageBlocked =
     state.recovery !== 'ready' ||
     state.subjectRecovery !== 'ready' ||
-    state.manualRecovery !== 'ready';
+    state.manualRecovery !== 'ready' ||
+    (state.reviewRecovery != null && state.reviewRecovery !== 'ready');
   const blocked = busy || storageBlocked || !!pending || archived || !state.selected;
   const selected =
     page.status === 'ready' && page.items.includes(page.selected) ? page.selected : null;
@@ -448,6 +454,10 @@ function ManualPanelView({ controller, state }) {
             </button>
           </nav>
         </section>
+      )}
+      {(state.reviewPending ||
+        (state.reviewRecovery != null && state.reviewRecovery !== 'ready')) && (
+        <p role="status">Resolve draft review recovery before importing evidence.</p>
       )}
       {state.selected && !pending && (
         <form onSubmit={create} aria-labelledby="manual-create-heading">

@@ -32,6 +32,8 @@ const sourcePaths = [
     'ManualEvidencePanel.jsx',
     'draft-protocol.js',
     'DraftPanel.jsx',
+    'review-action-protocol.js',
+    'ReviewActions.jsx',
   ].map((name) => `src/features/case-workspace/${name}`),
 ].sort();
 const inventory = async (base, names) =>
