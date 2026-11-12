@@ -47,9 +47,10 @@ def main() -> int:
         ["--draft-index"],
         ["--review-actions"],
         ["--offline-vt"],
+        ["--citation-source"],
     ):
         print(
-            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases|--reviewed-manual|--draft-index|--review-actions|--offline-vt]",
+            "Usage: verify_bootstrap_tls.py [--browser-login|--case-subjects|--evidence-discovery|--manual-bases|--reviewed-manual|--draft-index|--review-actions|--offline-vt|--citation-source]",
             file=sys.stderr,
         )
         return 2
@@ -61,8 +62,11 @@ def main() -> int:
     draft_index = sys.argv[1:] == ["--draft-index"]
     review_actions = sys.argv[1:] == ["--review-actions"]
     offline_vt = sys.argv[1:] == ["--offline-vt"]
+    citation_source = sys.argv[1:] == ["--citation-source"]
     selected_module = (
-        "tests.test_malware_analysis_offline_workspace"
+        "tests.test_malware_analysis_citation_source_workspace"
+        if citation_source
+        else "tests.test_malware_analysis_offline_workspace"
         if offline_vt
         else "tests.test_malware_analysis_review_actions_workspace"
         if review_actions
@@ -141,7 +145,9 @@ def main() -> int:
         and unchanged
     )
     receipt = {
-        "suite": "offline-vt-workspace-tls"
+        "suite": "citation-source-workspace-tls"
+        if citation_source
+        else "offline-vt-workspace-tls"
         if offline_vt
         else "review-actions-workspace-tls"
         if review_actions
@@ -176,7 +182,9 @@ def main() -> int:
     directory = ROOT / ".verification/malware-analysis"
     directory.mkdir(parents=True, exist_ok=True)
     stem = directory / (
-        "offline-vt-workspace-tls-qualification"
+        "citation-source-workspace-tls-qualification"
+        if citation_source
+        else "offline-vt-workspace-tls-qualification"
         if offline_vt
         else "review-actions-workspace-tls-qualification"
         if review_actions
