@@ -5,6 +5,7 @@ import { EvidencePanel } from './EvidencePanel.jsx';
 import { ManualEvidencePanel } from './ManualEvidencePanel.jsx';
 import { DraftPanel } from './DraftPanel.jsx';
 import { ReviewActions } from './ReviewActions.jsx';
+import { OfflineVtPanel } from './OfflineVtPanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -74,7 +75,10 @@ function WorkspaceView({ controller, state }) {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
   const ready = state.auth === 'ready';
+  const offlineBlocked =
+    !!state.offlinePending || (state.offlineRecovery != null && state.offlineRecovery !== 'ready');
   const newCommandBlocked =
+    offlineBlocked ||
     !!state.pending ||
     !!state.subjectPending ||
     !!state.manualPending ||
@@ -192,6 +196,7 @@ function WorkspaceView({ controller, state }) {
               disabled={
                 state.sending ||
                 state.subjectRecovery !== 'ready' ||
+                offlineBlocked ||
                 !!state.reviewPending ||
                 (state.reviewRecovery != null && state.reviewRecovery !== 'ready')
               }
@@ -319,9 +324,8 @@ function WorkspaceView({ controller, state }) {
                       )}
                     </dl>
                     <p>
-                      Register or select a subject, inspect case evidence and open a saved draft
-                      below. Authoring, review decisions and reporting follow in the next workspace
-                      step.
+                      Select a subject and evidence, or open a recorded draft for review. Use the
+                      VirusTotal panel to choose observations from a retained provider export.
                     </p>
                   </>
                 ) : (
@@ -350,6 +354,7 @@ function WorkspaceView({ controller, state }) {
                   state={state}
                 />
               )}
+              <OfflineVtPanel controller={controller} state={state} />
               <ReviewActions
                 key={`review:${state.session?.principal_id}:${state.selected?.case_id}:${state.drafts?.selected?.draft_id}:${state.draftDetail?.status}:${state.draftDetail?.mode}:${state.draftDetail?.value?.state}`}
                 controller={controller}
@@ -427,7 +432,7 @@ function WorkspaceView({ controller, state }) {
                   <button
                     type="button"
                     className="primary"
-                    disabled={state.sending || state.recovery !== 'ready'}
+                    disabled={state.sending || offlineBlocked || state.recovery !== 'ready'}
                     onClick={() => controller.replay()}
                   >
                     {state.sending ? 'Waiting for confirmation…' : 'Replay saved command'}

@@ -32,6 +32,16 @@ import {
   parseReviewActionReceipt,
 } from './review-action-protocol.js';
 import {
+  OFFLINE_STORAGE_KEY,
+  offlinePreviewPath,
+  parseOfflinePreview,
+  prepareOfflineSelection,
+  parseOfflinePending,
+  offlineSelectionPath,
+  offlineSelectionBody,
+  parseOfflineSelectionReceipt,
+} from './offline-vt-protocol.js';
+import {
   MANUAL_STORAGE_KEY,
   copyManualInput,
   manualImportBlockReason,
@@ -53,6 +63,7 @@ const page = () => ({
 });
 const evidencePage = () => ({ ...page(), selected: null });
 const emptyDraftDetail = () => ({ status: 'idle', mode: null, value: null, error: '' });
+const emptyOfflinePreview = () => ({ status: 'idle', value: null, error: '' });
 const emptySubjects = () => ({
   samples: page(),
   units: page(),
@@ -92,6 +103,10 @@ export function createWorkspaceController({
     subjectRecovery: 'unknown',
     manualPending: null,
     manualRecovery: 'unknown',
+    offlinePreview: emptyOfflinePreview(),
+    offlinePending: null,
+    offlineRecovery: 'unknown',
+    offlineReceipt: null,
     reviewPending: null,
     reviewRecovery: 'unknown',
     reviewReceipt: null,
@@ -119,9 +134,20 @@ export function createWorkspaceController({
   let clearRecoveryRequired = false,
     subjectDiscardRequired = false,
     manualDiscardRequired = false,
-    reviewDiscardRequired = false;
+    reviewDiscardRequired = false,
+    offlineDiscardRequired = false;
   const emit = (patch) => {
-    state = { ...state, ...patch };
+    const next = { ...state, ...patch };
+    if (
+      next.auth !== state.auth ||
+      next.selected !== state.selected ||
+      next.subjects.selectedUnit !== state.subjects.selectedUnit ||
+      next.evidence.selected !== state.evidence.selected
+    ) {
+      next.offlinePreview = emptyOfflinePreview();
+      next.offlineReceipt = null;
+    }
+    state = next;
     listeners.forEach((fn) => fn());
   };
   const scope = () => ({
@@ -137,8 +163,10 @@ export function createWorkspaceController({
     storage.removeItem(STORAGE_KEY);
     storage.removeItem(SUBJECT_STORAGE_KEY);
     storage.removeItem(MANUAL_STORAGE_KEY);
+    storage.removeItem(OFFLINE_STORAGE_KEY);
     storage.removeItem(REVIEW_STORAGE_KEY);
     if (
+      storage.getItem(OFFLINE_STORAGE_KEY) !== null ||
       storage.getItem(REVIEW_STORAGE_KEY) !== null ||
       storage.getItem(MANUAL_STORAGE_KEY) !== null ||
       storage.getItem(STORAGE_KEY) !== null ||
@@ -572,6 +600,46 @@ export function createWorkspaceController({
       return { reviewPending: previous, reviewRecovery: 'unavailable' };
     }
   }
+  function restoreOffline(authScope) {
+    let previous = null;
+    try {
+      if (state.offlinePending)
+        previous = parseOfflinePending(JSON.stringify(state.offlinePending), authScope);
+    } catch {
+      /* A different HUMAN never inherits the original intent. */
+    }
+    try {
+      if (offlineDiscardRequired) {
+        storage.removeItem(OFFLINE_STORAGE_KEY);
+        if (storage.getItem(OFFLINE_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        offlineDiscardRequired = false;
+        previous = null;
+      }
+      const raw = storage.getItem(OFFLINE_STORAGE_KEY);
+      let pending = previous;
+      if (raw !== null) {
+        try {
+          const restored = parseOfflinePending(raw, authScope);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(restored))
+            return { offlinePending: previous, offlineRecovery: 'unavailable' };
+          pending = restored;
+        } catch {
+          // A known uncertain intent must survive storage corruption until explicit discard.
+          if (previous) return { offlinePending: previous, offlineRecovery: 'unavailable' };
+          storage.removeItem(OFFLINE_STORAGE_KEY);
+          if (storage.getItem(OFFLINE_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        }
+      }
+      if (pending && JSON.stringify(pending) !== raw) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(OFFLINE_STORAGE_KEY, saved);
+        if (storage.getItem(OFFLINE_STORAGE_KEY) !== saved) throw new Error('Recovery changed.');
+      }
+      return { offlinePending: pending, offlineRecovery: 'ready' };
+    } catch {
+      return { offlinePending: previous, offlineRecovery: 'unavailable' };
+    }
+  }
   function restoreManual(authScope) {
     let previous = null;
     try {
@@ -712,6 +780,7 @@ export function createWorkspaceController({
     );
   }
   function reviewLaneClear() {
+    if (!offlineLaneClear()) return false;
     if (
       state.reviewPending ||
       state.reviewRecovery !== 'ready' ||
@@ -749,6 +818,234 @@ export function createWorkspaceController({
       storage.getItem(MANUAL_STORAGE_KEY) === null
     );
   }
+
+  function offlineLaneClear() {
+    if (state.offlinePending || state.offlineRecovery !== 'ready' || offlineDiscardRequired)
+      return false;
+    try {
+      if (storage.getItem(OFFLINE_STORAGE_KEY) === null) return true;
+      emit({
+        ...restoreOffline(scope()),
+        error: 'Resolve the saved offline selection before sending another command.',
+      });
+    } catch {
+      emit({
+        offlineRecovery: 'unavailable',
+        error: 'Recheck offline selection recovery before continuing.',
+      });
+    }
+    return false;
+  }
+
+  function offlineOtherLanesReady() {
+    return (
+      reviewOtherLanesReady() &&
+      !state.reviewPending &&
+      state.reviewRecovery === 'ready' &&
+      !reviewDiscardRequired &&
+      storage.getItem(REVIEW_STORAGE_KEY) === null
+    );
+  }
+
+  function offlineTarget() {
+    const { selected, subjects, evidence } = state;
+    const unit = subjects.selectedUnit;
+    const source = evidence.selected;
+    if (
+      !selected ||
+      subjects.units.status !== 'ready' ||
+      !subjects.units.items.includes(unit) ||
+      evidence.status !== 'ready' ||
+      !evidence.items.includes(source)
+    )
+      return null;
+    return {
+      unit,
+      source,
+      scope: { ...scope(), customer_id: selected.customer_id, case_id: selected.case_id },
+    };
+  }
+
+  function offlineSession(epoch, caseEpoch) {
+    return (
+      epoch === generation &&
+      caseEpoch === caseGeneration &&
+      !checkExpiry() &&
+      manualSessionCurrent()
+    );
+  }
+
+  async function loadOfflinePreview() {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const target = offlineTarget();
+    if (!target) return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      loading = { status: 'loading', value: null, error: '' };
+    const current = () => offlineSession(epoch, caseEpoch) && state.offlinePreview === loading;
+    emit({ offlinePreview: loading, offlineReceipt: null });
+    try {
+      const inspection = await api(offlinePreviewPath(target.scope, target.unit, target.source), {
+        limit: 3 * 1024 * 1024,
+        responseParser: (raw) =>
+          parseOfflinePreview(raw, target.scope, target.unit, target.source, hashBytes),
+      });
+      if (current()) emit({ offlinePreview: { status: 'ready', value: inspection, error: '' } });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) expired();
+      else
+        emit({
+          offlinePreview: {
+            status: error.status === 403 || error.status === 404 ? 'unavailable' : 'error',
+            value: null,
+            error:
+              error.status === 403 || error.status === 404
+                ? 'The retained preview is unavailable with current case or source access.'
+                : 'Unable to verify the retained VirusTotal preview. Check the source and try again.',
+          },
+        });
+    }
+  }
+
+  async function sendOfflineSelection(input, replay = false) {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      state.offlineRecovery !== 'ready' ||
+      offlineDiscardRequired ||
+      state.offlinePreview.status !== 'ready'
+    )
+      return;
+    const target = offlineTarget();
+    if (!target || (!replay && (state.offlinePending || state.selected.state === 'archived')))
+      return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      csrf = verifiedSessionCsrf,
+      preview = state.offlinePreview,
+      detail = state.draftDetail,
+      row =
+        state.drafts.status === 'ready' && state.drafts.items.includes(state.drafts.selected)
+          ? state.drafts.selected
+          : null;
+    const sessionCurrent = () => offlineSession(epoch, caseEpoch);
+    const selectionCurrent = () =>
+      state.offlinePreview === preview &&
+      (replay || (state.drafts.selected === row && state.draftDetail === detail));
+    let pending = state.offlinePending;
+    locked = true;
+    emit({
+      sending: true,
+      error: '',
+      message: 'Checking the offline selection…',
+      offlineReceipt: null,
+    });
+    try {
+      if (!offlineOtherLanesReady()) throw new Error('Other command recovery is active.');
+      let body;
+      if (replay) {
+        pending = parseOfflinePending(JSON.stringify(pending), target.scope);
+        if (storage.getItem(OFFLINE_STORAGE_KEY) !== JSON.stringify(pending))
+          throw new Error('Original recovery is unavailable.');
+        body = await offlineSelectionBody(pending, preview.value, input, hashBytes);
+      } else {
+        if (storage.getItem(OFFLINE_STORAGE_KEY) !== null)
+          throw new Error('Offline recovery already exists.');
+        const prepared = await prepareOfflineSelection(
+          target.scope,
+          preview.value,
+          row,
+          row ? detail : null,
+          input,
+          randomUUID,
+          hashBytes,
+        );
+        if (!sessionCurrent()) return;
+        if (
+          !selectionCurrent() ||
+          !offlineOtherLanesReady() ||
+          storage.getItem(OFFLINE_STORAGE_KEY) !== null
+        )
+          throw new Error('The selection changed while preparing the command.');
+        pending = prepared.pending;
+        body = prepared.body;
+        emit({ offlinePending: pending });
+        if (!sessionCurrent() || !selectionCurrent()) return;
+        storage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify(pending));
+      }
+      if (!sessionCurrent()) return;
+      if (
+        !selectionCurrent() ||
+        !offlineOtherLanesReady() ||
+        storage.getItem(OFFLINE_STORAGE_KEY) !== JSON.stringify(pending)
+      )
+        throw new Error('The exact selection or recovery changed before sending.');
+      const receipt = await api(offlineSelectionPath(pending), {
+        method: 'POST',
+        body,
+        limit: 65536,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          'X-Request-ID': pending.request_id,
+          'Idempotency-Key': pending.idempotency_key,
+        },
+        responseParser: (raw) => parseOfflineSelectionReceipt(raw, pending),
+      });
+      if (!sessionCurrent()) return;
+      if (storage.getItem(OFFLINE_STORAGE_KEY) !== JSON.stringify(pending))
+        throw new Error('The original recovery changed before confirmation.');
+      storage.removeItem(OFFLINE_STORAGE_KEY);
+      if (storage.getItem(OFFLINE_STORAGE_KEY) !== null)
+        throw new Error('Recovery could not be removed.');
+      emit({
+        offlinePending: null,
+        offlineRecovery: 'ready',
+        offlineReceipt: selectionCurrent() ? { ...receipt, case_id: pending.case_id } : null,
+        offlinePreview: emptyOfflinePreview(),
+        draftDetail: emptyDraftDetail(),
+        error: '',
+        message: 'Offline selection saved. Open the recorded draft to inspect and submit it.',
+      });
+      await loadDrafts();
+    } catch (error) {
+      if (!sessionCurrent()) return;
+      if (error.status === 401) expired();
+      else {
+        try {
+          if (storage.getItem(OFFLINE_STORAGE_KEY) !== (pending ? JSON.stringify(pending) : null))
+            emit({ offlineRecovery: 'unavailable' });
+        } catch {
+          emit({ offlineRecovery: 'unavailable' });
+        }
+        const invalidated = [403, 404, 409].includes(error.status);
+        if (invalidated) serial.draftDetail++;
+        emit({
+          ...(invalidated
+            ? {
+                offlinePreview: { status: 'unavailable', value: null, error: '' },
+                draftDetail: emptyDraftDetail(),
+              }
+            : {}),
+          error:
+            error.status === 409
+              ? 'Selection conflict. Inspect current drafts and source state before choosing a new action.'
+              : error.status === 403 || error.status === 404
+                ? 'The selection is unavailable with current case, source or draft access.'
+                : 'Unable to confirm this exact offline selection. Check the preview, inputs and recovery.',
+          message: state.offlinePending
+            ? 'Explicit replay requires the original preview and choices. Discard only removes local recovery.'
+            : '',
+        });
+      }
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
   async function sendReviewAction(operation, input, replay = false) {
     if (
       locked ||
@@ -788,7 +1085,7 @@ export function createWorkspaceController({
     });
     try {
       const copied = copyReviewInput(input, replay ? pending?.operation : operation);
-      if (!reviewOtherLanesReady())
+      if (!offlineLaneClear() || !reviewOtherLanesReady())
         throw new Error('Resolve other saved commands before a draft action.');
       if (replay) {
         pending = parseReviewPending(JSON.stringify(pending), selectedScope);
@@ -834,6 +1131,7 @@ export function createWorkspaceController({
           state.drafts.selected !== row ||
           state.draftDetail !== detail ||
           !state.drafts.items.includes(row) ||
+          !offlineLaneClear() ||
           !reviewOtherLanesReady()
         )
           throw new Error('Draft selection or recovery changed while preparing the action.');
@@ -854,6 +1152,7 @@ export function createWorkspaceController({
       const body = await reviewActionBody(pending, copied, hashBytes);
       if (!current()) return;
       if (
+        !offlineLaneClear() ||
         !reviewOtherLanesReady() ||
         (!replay && (state.drafts.selected !== row || state.draftDetail !== detail))
       )
@@ -1312,6 +1611,9 @@ export function createWorkspaceController({
       const reviewRecovered = clearRecoveryRequired
         ? { reviewPending: null, reviewRecovery: 'unavailable' }
         : restoreReview(selectedScope);
+      const offlineRecovered = clearRecoveryRequired
+        ? { offlinePending: null, offlineRecovery: 'unavailable' }
+        : restoreOffline(selectedScope);
       emit({
         context,
         session,
@@ -1319,6 +1621,7 @@ export function createWorkspaceController({
         recovery,
         ...recovered,
         ...manualRecovered,
+        ...offlineRecovered,
         ...reviewRecovered,
         auth: 'ready',
         message,
@@ -1556,6 +1859,39 @@ export function createWorkspaceController({
       }
     },
 
+    loadOfflinePreview,
+    createOfflineSelection(input) {
+      return sendOfflineSelection(input);
+    },
+    replayOfflineSelection(input) {
+      if (state.offlinePending) return sendOfflineSelection(input, true);
+    },
+    recheckOfflineStorage() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      if (clearRecoveryRequired) return connect();
+      emit({ ...restoreOffline(scope()), error: '', message: '' });
+    },
+    discardOfflineSelection() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      offlineDiscardRequired = true;
+      try {
+        storage.removeItem(OFFLINE_STORAGE_KEY);
+        if (storage.getItem(OFFLINE_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        offlineDiscardRequired = false;
+        emit({
+          offlinePending: null,
+          offlineRecovery: 'ready',
+          offlinePreview: emptyOfflinePreview(),
+          error: '',
+          message: 'Local selection recovery removed. A committed draft remains on the server.',
+        });
+      } catch {
+        emit({
+          offlineRecovery: 'unavailable',
+          error: 'Recovery could not be removed. Recheck storage to finish discarding it.',
+        });
+      }
+    },
     createReviewAction(operation, input) {
       return sendReviewAction(operation, input);
     },
@@ -1793,6 +2129,8 @@ export function createWorkspaceController({
         subjectRecovery: 'unknown',
         manualPending: null,
         manualRecovery: 'unknown',
+        offlinePending: null,
+        offlineRecovery: 'unknown',
         reviewPending: null,
         reviewRecovery: 'unknown',
         pending: null,

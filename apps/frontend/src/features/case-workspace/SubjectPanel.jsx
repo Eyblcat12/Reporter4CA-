@@ -151,7 +151,10 @@ export function SubjectPanel({ controller, state }) {
   const { samples, units, selectedSample, selectedUnit } = state.subjects;
   const pending = state.subjectPending;
   const archived = state.selected?.state === 'archived';
+  const offlineBlocked =
+    !!state.offlinePending || (state.offlineRecovery != null && state.offlineRecovery !== 'ready');
   const blocked =
+    offlineBlocked ||
     state.auth !== 'ready' ||
     state.sending ||
     !!state.pending ||
@@ -242,6 +245,7 @@ export function SubjectPanel({ controller, state }) {
                 state.sending ||
                 state.subjectRecovery !== 'ready' ||
                 !!state.reviewPending ||
+                offlineBlocked ||
                 (state.reviewRecovery != null && state.reviewRecovery !== 'ready')
               }
               onClick={() => controller.replaySubject()}

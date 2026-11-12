@@ -30,8 +30,11 @@ def main():
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--draft-view", action="store_true")
     parser.add_argument("--review-actions", action="store_true")
+    parser.add_argument("--offline-vt", action="store_true")
     args = parser.parse_args()
-    args.draft_view = args.draft_view or args.review_actions
+    if args.offline_vt and (args.draft_view or args.review_actions):
+        parser.error("--offline-vt is a separate browser journey")
+    args.draft_view = args.draft_view or args.review_actions or args.offline_vt
     if (
         os.environ.get("ANALYSIS_TEST_DB_ACK") != "fixture-only"
         or os.environ.get("ANALYSIS_BOOTSTRAP_TLS_ACK") != "fixture-only"
@@ -47,6 +50,8 @@ def main():
         CaseCreationHTTPDependencies,
         EvidenceHTTPDependencies,
         ManualEvidenceHTTPDependencies,
+        OfflineProviderHTTPDependencies,
+        OfflineSelectionHTTPDependencies,
         ReviewHTTPDependencies,
         WorkspaceDiscoveryHTTPDependencies,
     )
@@ -114,6 +119,19 @@ def main():
             fixture_type = ReviewActionsTLSFixture
             browser_script = ROOT / "apps/frontend/scripts/verify-workspace-review-actions.mjs"
             pinned_paths.append(ROOT / "tests/test_malware_analysis_review_actions_workspace.py")
+        if args.offline_vt:
+            from tests.test_malware_analysis_offline_workspace import OfflineVtWorkspaceFixture
+
+            fixture_type = OfflineVtWorkspaceFixture
+            browser_script = ROOT / "apps/frontend/scripts/verify-workspace-offline-vt.mjs"
+            pinned_paths.extend(
+                [
+                    ROOT / "tests/test_malware_analysis_offline_workspace.py",
+                    ROOT / "tests/test_malware_analysis_offline_vt.py",
+                    ROOT / "tests/test_malware_analysis_review_actions_workspace.py",
+                    ROOT / "tests/fixtures/malware_analysis/bootstrap_lanes.py",
+                ]
+            )
         pinned_paths.extend(
             [
                 browser_script,
@@ -136,9 +154,13 @@ def main():
             draft_holder.addCleanup = cleanups.addCleanup
             draft_holder.setUp()
             holder = draft_holder.h
-            seeded = asyncio.run(draft_holder.make_draft())
-            if args.review_actions:
+            if args.offline_vt:
+                seeded = asyncio.run(draft_holder.make_offline_case())
+            else:
+                seeded = asyncio.run(draft_holder.make_draft())
+            if args.review_actions or args.offline_vt:
                 reviewer_id, reviewer_subject = draft_holder.provision_reviewer(seeded["case"])
+            if args.review_actions:
                 second = draft_holder.seed_draft(seeded["case"])
                 draft_holder.submit(second)
         else:
@@ -181,6 +203,12 @@ def main():
             evidence_discovery_enabled=True,
             draft_discovery_enabled=args.draft_view,
             review_dependencies=ReviewHTTPDependencies(evidence_store) if args.draft_view else None,
+            offline_provider_dependencies=(
+                OfflineProviderHTTPDependencies(evidence_store) if args.offline_vt else None
+            ),
+            offline_selection_dependencies=(
+                OfflineSelectionHTTPDependencies(evidence_store) if args.offline_vt else None
+            ),
             manual_bases_enabled=True,
             manual_capture_v2_enabled=True,
             evidence_dependencies=EvidenceHTTPDependencies(evidence_store),
@@ -191,7 +219,7 @@ def main():
                 holder.host.workspace_reader
             ),
         )
-        if args.draft_view and not args.review_actions:
+        if args.draft_view and not (args.review_actions or args.offline_vt):
             original_app = app
             content_path = f"/cases/{seeded['case']['case_id']}/drafts/{seeded['draft'].draft_id}"
             content_reads = 0
@@ -210,11 +238,13 @@ def main():
                 await original_app(scope, receive, send)
 
             app = revoke_before_final_content
-        if args.review_actions:
+        if args.review_actions or args.offline_vt:
             original_app = app
             switched = quarantined = False
             reject_path = (
                 f"/cases/{seeded['case']['case_id']}/drafts/{second['draft'].draft_id}/decisions"
+                if args.review_actions
+                else None
             )
 
             async def observe_review_flow(scope, receive, send):
@@ -311,7 +341,17 @@ def main():
                 dependency_root=str(args.dependency_root),
                 artifacts=str(args.artifacts),
             )
-            if args.draft_view:
+            if args.offline_vt:
+                data["expected"] = {
+                    **{
+                        key: seeded[key]
+                        for key in ("sample_id", "analysis_unit_id", "evidence_id", "source_name")
+                    },
+                    "case_id": seeded["case"]["case_id"],
+                    "author_principal_id": holder.grantee,
+                    "reviewer_principal_id": reviewer_id,
+                }
+            elif args.draft_view:
                 data["expected"] = dict(
                     case_id=seeded["case"]["case_id"],
                     draft_id=seeded["draft"].draft_id,
@@ -384,7 +424,7 @@ def main():
                 synthetic_local_https_certificate=True,
                 mvp_ready=False,
             )
-            if args.draft_view and not args.review_actions:
+            if args.draft_view and not (args.review_actions or args.offline_vt):
                 result.update(
                     actual_service_created_draft=True,
                     draft_count=holder.admin.execute(
@@ -441,6 +481,57 @@ def main():
                     actual_independent_humans=True,
                     actual_approval_snapshot_verified=True,
                     actual_metadata_rejection_after_quarantine=True,
+                )
+            if args.offline_vt:
+                from core.malware_analysis.domain import canonical_digest
+                from core.malware_analysis.domain.dispatch import load_any_snapshot
+
+                drafts = draft_holder.verify_created_drafts(
+                    seeded,
+                    result["first_draft_id"],
+                    result["appended_draft_id"],
+                    final_state="approved",
+                )
+                approved = holder.admin.execute(
+                    "SELECT body_json,content_digest FROM malware_analysis.approved_analysis_snapshot "
+                    "WHERE workspace_id=%s AND customer_id=%s AND case_id=%s AND id=%s",
+                    (
+                        holder.workspace,
+                        holder.customer,
+                        seeded["case"]["case_id"],
+                        result["accepted_snapshot_id"],
+                    ),
+                ).fetchone()
+                decisions = holder.admin.execute(
+                    "SELECT draft_revision_id::text,reviewer_id::text,decision "
+                    "FROM malware_analysis.approval_decision WHERE workspace_id=%s "
+                    "AND customer_id=%s AND case_id=%s",
+                    (holder.workspace, holder.customer, seeded["case"]["case_id"]),
+                ).fetchall()
+                if (
+                    not switched
+                    or decisions != [(drafts[1]["draft_id"], reviewer_id, "accepted")]
+                    or approved is None
+                    or canonical_digest(approved[0]) != approved[1]
+                    or approved[1] != result["accepted_content_digest"]
+                    or drafts[0]["draft_digest"] != result["first_draft_digest"]
+                    or drafts[1]["draft_digest"] != result["appended_draft_digest"]
+                ):
+                    raise RuntimeError("Actual offline selection/review evidence refused")
+                snapshot = load_any_snapshot(approved[0])
+                if (
+                    snapshot.schema_version != "1.1"
+                    or snapshot.analysis_revision != 2
+                    or snapshot.review.reviewer_id != reviewer_id
+                    or list(snapshot.review.contributor_principal_ids) != [holder.grantee]
+                    or [item.original.decode() for item in snapshot.indicators]
+                    != drafts[1]["originals"]
+                ):
+                    raise RuntimeError("Actual offline snapshot lineage/literals refused")
+                result.update(
+                    actual_offline_drafts_and_retention_verified=True,
+                    actual_offline_snapshot_verified=True,
+                    actual_independent_humans=True,
                 )
             if result["analysis_case_count"] != 1 or result["creation_origin_count"] != 1:
                 raise RuntimeError("Exactly one committed case required")

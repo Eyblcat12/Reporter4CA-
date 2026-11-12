@@ -45,6 +45,8 @@ export function ReviewActions({ controller, state }) {
     !!state.pending ||
     !!state.subjectPending ||
     !!state.manualPending ||
+    !!state.offlinePending ||
+    (state.offlineRecovery != null && state.offlineRecovery !== 'ready') ||
     state.recovery !== 'ready' ||
     state.subjectRecovery !== 'ready' ||
     state.manualRecovery !== 'ready';

@@ -382,3 +382,8 @@ footer {
   width: auto;
   min-height: auto;
 }
+
+.offline-vt-panel .offline-vt-literal {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
