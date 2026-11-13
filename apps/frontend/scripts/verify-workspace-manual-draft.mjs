@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { createHash, randomUUID } from 'node:crypto';
 
 const input = JSON.parse(await fs.readFile(process.argv[2], 'utf8'));
 const expected = input.expected;
@@ -18,6 +19,7 @@ const browser = await chromium.launch({
 });
 let stage = 'start';
 let currentPage = null;
+const runtimeErrors = [];
 let routeFailure = null;
 let previewReads = 0;
 const observedStatus = {
@@ -32,6 +34,8 @@ const observedStatus = {
 const firstPointer = '/data/attributes/names/1';
 const firstLiteral = 'e\u0301.exe';
 const summary = 'The retained manually supplied report lists a filename.';
+const staleSummary = 'An earlier review also lists the reported filename.';
+const contenderSummary = 'The retained source includes a filename entry.';
 const editedSummary = 'The retained filename observation was reviewed for reporting.';
 const selectionPath = '/cases/' + expected.case_id + '/drafts';
 try {
@@ -46,6 +50,10 @@ try {
   const selections = [];
   const receipts = [];
   let accepted = null;
+  let contenderReceipt = null;
+  let contenderIdentity = null;
+  let allowStaleRefusal = false;
+  const rejectedSaves = [];
   const watchedPaths = new Map([
     ['/workspace', 'workspace'],
     ['/auth/callback', 'callback'],
@@ -73,7 +81,16 @@ try {
   const storage = async () =>
     page.evaluate(() => JSON.stringify({ ...sessionStorage, ...localStorage }));
   const pendingKey = 'report-manual-draft-pending-v1';
-  page.on('pageerror', (error) => errors.push(error.name));
+  page.on('pageerror', (error) => {
+    errors.push(error.name);
+    runtimeErrors.push({
+      error_type: error.name,
+      failure_line: String(error.message)
+        .split('\n')[0]
+        .replace(/https?:\/\/\S+/g, '[url]')
+        .slice(0, 240),
+    });
+  });
   await context.exposeFunction('__offlineCsp', (directive) => csp.push(directive));
   await context.addInitScript(() =>
     document.addEventListener('securitypolicyviolation', (event) =>
@@ -117,14 +134,25 @@ try {
           url: target.href,
           headers: { ...request.headers(), host: origin.host },
         });
+        const attempt = {
+          body: request.postData(),
+          key: await request.headerValue('idempotency-key'),
+          request: await request.headerValue('x-request-id'),
+        };
+        if (url.pathname === selectionPath && response.status() === 409) {
+          assert.equal(allowStaleRefusal, true);
+          rejectedSaves.push(attempt);
+          await route.fulfill({ response });
+          return;
+        }
         assert.equal(response.status(), 200);
         const value = await response.json();
-        if (url.pathname === selectionPath) {
-          selections.push({
-            body: request.postData(),
-            key: await request.headerValue('idempotency-key'),
-            request: await request.headerValue('x-request-id'),
-          });
+        if (url.pathname === selectionPath && attempt.request === contenderIdentity?.request) {
+          assert.equal(attempt.key, contenderIdentity.key);
+          assert.equal(contenderReceipt, null);
+          contenderReceipt = value;
+        } else if (url.pathname === selectionPath) {
+          selections.push(attempt);
           receipts.push(value);
           if (selections.length === 1) {
             // The server committed a valid response. Drop only its delivery to the browser.
@@ -160,7 +188,7 @@ try {
     stage = journey + '-sign-in-button';
     await press(page.getByRole('button', { name: 'Sign in', exact: true }));
     stage = journey + '-login-callback';
-    await expect.poll(() => observedStatus.callback).not.toBeNull();
+    await expect.poll(() => observedStatus.callback, { timeout: 15000 }).not.toBeNull();
     assert.equal(observedStatus.callback, 303);
     stage = journey + '-signed-in';
     await expect(page.getByText('Signed in', { exact: true })).toBeVisible();
@@ -220,6 +248,18 @@ try {
   };
   const text = (name) => panel().getByRole('textbox', { name, exact: true });
   const combo = (name) => panel().getByRole('combobox', { name, exact: true });
+  const noInputValue = async (value) =>
+    expect
+      .poll(() =>
+        page
+          .locator('input,textarea')
+          .evaluateAll(
+            (elements, expectedValue) =>
+              elements.some((element) => element.value === expectedValue),
+            value,
+          ),
+      )
+      .toBe(false);
   const fillFirst = async () => {
     stage = 'first-manual-basis';
     await press(panel().getByRole('button', { name: 'Start first manual draft', exact: true }));
@@ -323,8 +363,107 @@ try {
   assert.deepEqual(selections[1], selections[0]);
   assert.deepEqual(receipts[1], receipts[0]);
   assert.equal(await page.evaluate((key) => sessionStorage.getItem(key), pendingKey), null);
-  stage = 'edit-exact-guarded-base';
+  stage = 'cache-earlier-guarded-base';
   await selectDraft(first.draft_id);
+  await press(panel().getByRole('button', { name: 'Edit selected draft', exact: true }));
+  await openSection('Summary');
+  await panel().getByRole('checkbox', { name: 'Change summary', exact: true }).check();
+  await text('Summary text').fill(staleSummary);
+
+  // A separate signed writer advances the real service while this editor keeps base1.
+  // This request uses the same public endpoint and is not a database fixture insert.
+  stage = 'real-signed-contending-save';
+  const contender = JSON.parse(selections[0].body);
+  contender.base_revision = 1;
+  contender.content.analysis_revision = 2;
+  contender.content.summary.text = contenderSummary;
+  contenderIdentity = { request: randomUUID(), key: randomUUID() };
+  const contenderStatus = await page.evaluate(
+    async ({ body, identity, pathname }) => {
+      const csrf = document.cookie
+        .split(';')
+        .map((value) => value.trim())
+        .filter((value) => value.startsWith('__Host-analysis_csrf='));
+      if (csrf.length !== 1) throw new Error('Expected one current CSRF cookie.');
+      return (
+        await fetch(pathname, {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrf[0].slice('__Host-analysis_csrf='.length),
+            'X-Request-ID': identity.request,
+            'Idempotency-Key': identity.key,
+          },
+          body: JSON.stringify(body),
+        })
+      ).status;
+    },
+    { body: contender, identity: contenderIdentity, pathname: selectionPath },
+  );
+  assert.equal(contenderStatus, 200);
+  assert.equal(contenderReceipt.analysis_revision, 2);
+  await expect(text('Summary text')).toHaveValue(staleSummary);
+
+  stage = 'cached-base-conflict';
+  allowStaleRefusal = true;
+  await panel().getByRole('checkbox', { name: saveConsent, exact: true }).check();
+  await press(panel().getByRole('button', { name: 'Save manual draft', exact: true }));
+  await expect.poll(() => rejectedSaves.length).toBe(1);
+  await expect(
+    panel().getByRole('heading', { name: 'Manual draft awaiting confirmation' }),
+  ).toBeVisible();
+  await expect(panel()).not.toContainText(expected.source_name);
+  await noInputValue(staleSummary);
+  await expect(
+    page.getByRole('heading', { name: 'Guarded draft content', exact: true }),
+  ).toHaveCount(0);
+  const originalConflict = await page.evaluate((key) => sessionStorage.getItem(key), pendingKey);
+  const conflictPins = JSON.parse(originalConflict);
+  assert.equal(conflictPins.base.draft_id, first.draft_id);
+  assert.equal(conflictPins.base.revision, '1');
+  assert.equal(
+    conflictPins.body_sha256,
+    createHash('sha256').update(rejectedSaves[0].body).digest('hex'),
+  );
+  assert.equal(conflictPins.request_id, rejectedSaves[0].request);
+  assert.equal(conflictPins.idempotency_key, rejectedSaves[0].key);
+  assert.ok(!(await storage()).includes(staleSummary));
+
+  stage = 'conflict-reload-and-exact-replay';
+  await page.reload({ waitUntil: 'networkidle' });
+  assert.equal(rejectedSaves.length, 1);
+  await noInputValue(staleSummary);
+  await openSource('conflict-replay');
+  await selectDraft(first.draft_id);
+  await press(panel().getByRole('button', { name: 'Edit selected draft', exact: true }));
+  await openSection('Summary');
+  await panel().getByRole('checkbox', { name: 'Change summary', exact: true }).check();
+  await text('Summary text').fill(staleSummary);
+  await panel().getByRole('checkbox', { name: replayConsent, exact: true }).check();
+  await press(panel().getByRole('button', { name: 'Replay original manual draft', exact: true }));
+  await expect.poll(() => rejectedSaves.length).toBe(2);
+  assert.deepEqual(rejectedSaves[1], rejectedSaves[0]);
+  assert.equal(
+    await page.evaluate((key) => sessionStorage.getItem(key), pendingKey),
+    originalConflict,
+  );
+  await noInputValue(staleSummary);
+  assert.equal(selections.length, 2);
+  stage = 'explicit-new-base-after-conflict-discard';
+  await selectDraft(contenderReceipt.draft_id);
+  await expect(
+    panel().getByRole('button', { name: 'Edit selected draft', exact: true }),
+  ).toBeDisabled();
+  await press(
+    panel().getByRole('button', { name: 'Discard local manual draft recovery', exact: true }),
+  );
+  await press(
+    panel().getByRole('button', { name: 'Confirm discard manual draft recovery', exact: true }),
+  );
+  assert.equal(await page.evaluate((key) => sessionStorage.getItem(key), pendingKey), null);
+  allowStaleRefusal = false;
   await press(panel().getByRole('button', { name: 'Edit selected draft', exact: true }));
   await openSection('Summary');
   await panel().getByRole('checkbox', { name: 'Change summary', exact: true }).check();
@@ -334,11 +473,13 @@ try {
   await expect.poll(() => receipts.length).toBe(3);
   const second = receipts[2];
   await expect(panel()).toContainText(second.draft_id);
-  assert.equal(second.analysis_revision, 2);
+  assert.equal(second.analysis_revision, 3);
   assert.notEqual(second.draft_id, first.draft_id);
   const before = JSON.parse(selections[0].body);
   const changed = JSON.parse(selections[2].body);
-  assert.equal(changed.base_revision, 1);
+  assert.equal(changed.base_revision, 2);
+  assert.notEqual(selections[2].request, rejectedSaves[0].request);
+  assert.notEqual(selections[2].key, rejectedSaves[0].key);
   assert.equal(changed.content.summary.text, editedSummary);
   assert.equal(before.content.summary.text, summary);
   delete before.content.summary;
@@ -384,6 +525,38 @@ try {
   ).toContainText('accepted');
   assert.ok(accepted?.snapshot_id && accepted?.content_digest);
   await expect(actions()).toContainText(accepted.snapshot_id);
+
+  stage = 'reviewer-load-current-source';
+  await openSource('reviewer-source');
+  await selectDraft(second.draft_id);
+  await press(panel().getByRole('button', { name: 'Edit selected draft', exact: true }));
+  await openSection('Summary');
+  await panel().getByRole('checkbox', { name: 'Change summary', exact: true }).check();
+  const privateMarker = 'Unsaved private analyst review marker.';
+  await text('Summary text').fill(privateMarker);
+  const savesBeforeRefusal = selections.length + rejectedSaves.length;
+  stage = 'real-source-permission-refusal';
+  observedStatus.preview = null;
+  await press(panel().getByRole('button', { name: 'Load selected citation source', exact: true }));
+  await expect.poll(() => observedStatus.preview).toBe(403);
+  await expect(panel()).not.toContainText(expected.source_name);
+  await noInputValue(privateMarker);
+  await expect(
+    page.getByRole('heading', { name: 'Guarded draft content', exact: true }),
+  ).toHaveCount(0);
+  assert.equal(await page.evaluate((key) => sessionStorage.getItem(key), pendingKey), null);
+  assert.ok(!(await storage()).includes(privateMarker));
+  const metadataDuringRefusal = await page.evaluate(
+    async (pathname) =>
+      (await fetch(pathname, { credentials: 'same-origin', cache: 'no-store' })).status,
+    '/cases/' + expected.case_id + '/evidence/' + expected.evidence_id + '/metadata',
+  );
+  assert.equal(metadataDuringRefusal, 200);
+  stage = 'explicit-source-recovery';
+  await openPreview('reviewer-recovery');
+  await noInputValue(privateMarker);
+  assert.equal(selections.length + rejectedSaves.length, savesBeforeRefusal);
+  assert.ok(!(await storage()).includes(privateMarker));
   await logout();
   await expect(panel()).toHaveCount(0);
   assert.equal(await page.evaluate((key) => sessionStorage.getItem(key), pendingKey), null);
@@ -400,6 +573,18 @@ try {
     browser: browser.version(),
     actual_compiled_manual_authoring: true,
     lost_manual_save_replayed_same_request: true,
+    actual_cached_stale_save_status: 409,
+    actual_exact_stale_replay_status: 409,
+    stale_attempts: rejectedSaves.length,
+    stale_body_and_request_preserved: true,
+    stale_recovery_discarded_explicitly: true,
+    contender_draft_id: contenderReceipt.draft_id,
+    contender_draft_digest: contenderReceipt.draft_digest,
+    actual_source_refusal_status: 403,
+    metadata_during_source_refusal_status: metadataDuringRefusal,
+    explicit_source_recovery_status: 200,
+    source_refusal_cleared_editor: true,
+    no_save_during_source_refusal_recovery: true,
     preview_reads: previewReads,
     selection_attempts: selections.length,
     first_draft_id: first.draft_id,
@@ -442,6 +627,7 @@ try {
       observed_status: observedStatus,
       preview_reads: previewReads,
       route_failure: routeFailure,
+      runtime_errors: runtimeErrors,
       mvp_ready: false,
     }) + '\n',
   );

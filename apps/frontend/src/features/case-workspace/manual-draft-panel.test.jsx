@@ -299,6 +299,35 @@ describe('guided manual draft panel', () => {
     expect(controller.createDraftSave).not.toHaveBeenCalled();
   });
 
+  it('requires the original pending base before enabling reconstruction', () => {
+    const original = {
+      draft_id: row.draft_id,
+      revision: row.analysis_revision_decimal,
+      draft_digest: row.draft_digest,
+      evidence_set_digest: row.evidence_set_digest,
+    };
+    const { controller, update } = setup({
+      authoringPending: {
+        ...scope,
+        analysis_unit_id: unit.analysis_unit_id,
+        base: original,
+        initial_language: null,
+      },
+    });
+    expect(disabled('Edit selected draft')).toBe(false);
+    const other = { ...row, draft_id: id(11) };
+    update({
+      drafts: { status: 'ready', items: [other], selected: other },
+      draftDetail: { status: 'ready', mode: 'content', value: { ...base, ...other } },
+    });
+    expect(disabled('Edit selected draft')).toBe(true);
+    click('Edit selected draft');
+    expect(screen.queryByText('Editing draft ' + other.draft_id, { exact: false })).toBeNull();
+    expect(controller.replayDraftSave).not.toHaveBeenCalled();
+    update({ authoringPending: null });
+    expect(disabled('Edit selected draft')).toBe(false);
+  });
+
   it('keeps displayed reference fields aligned when the first collection row is removed', () => {
     const { controller } = setup();
     firstDraft();

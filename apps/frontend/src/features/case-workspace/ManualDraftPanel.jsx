@@ -1075,7 +1075,11 @@ function ManualEditor({ controller, state, unit }) {
               </button>
               <button
                 type="button"
-                disabled={blocked || !activeBase || !!(pending && initialPending)}
+                disabled={
+                  blocked ||
+                  !activeBase ||
+                  !!(pending && (initialPending || !sameBase(activeBase, pending)))
+                }
                 onClick={() => choose('edit')}
               >
                 Edit selected draft

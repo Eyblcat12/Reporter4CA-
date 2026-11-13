@@ -325,8 +325,19 @@ def main():
                 else None
             )
 
+            manual_save_path = f"/cases/{seeded['case']['case_id']}/drafts"
+            manual_source_path = (
+                f"/cases/{seeded['case']['case_id']}/analysis-units/{seeded.get('analysis_unit_id')}"
+                f"/evidence/{seeded['evidence_id']}/citation-source"
+            )
+            approval_observed = False
+            post_approval_source_reads = 0
+            original_source_grant = None
+            stale_observations = []
+
             async def observe_review_flow(scope, receive, send):
-                nonlocal switched, quarantined
+                nonlocal switched, quarantined, approval_observed
+                nonlocal post_approval_source_reads, original_source_grant
                 status = None
 
                 async def observed_send(message):
@@ -346,7 +357,59 @@ def main():
                         (second["evidence_id"],),
                     )
                     quarantined = True
+                if (
+                    args.manual_draft
+                    and approval_observed
+                    and scope.get("type") == "http"
+                    and scope.get("method") == "GET"
+                    and scope.get("path") == manual_source_path
+                ):
+                    if holder.browser.subject != reviewer_subject:
+                        raise RuntimeError("Expected the provisioned reviewer fixture identity")
+                    post_approval_source_reads += 1
+                    grant_scope = (
+                        holder.workspace,
+                        holder.customer,
+                        seeded["case"]["case_id"],
+                        reviewer_id,
+                    )
+                    if post_approval_source_reads == 2:
+                        # Remove only this signed reviewer's exact fixture action grant.
+                        removed = holder.admin.execute(
+                            "DELETE FROM malware_analysis.case_action_grant WHERE workspace_id=%s "
+                            "AND customer_id=%s AND case_id=%s AND principal_id=%s AND action='retain_raw' "
+                            "RETURNING expires_at",
+                            grant_scope,
+                        ).fetchall()
+                        if len(removed) != 1:
+                            raise RuntimeError("Expected one original source grant")
+                        original_source_grant = removed[0][0]
+                    elif post_approval_source_reads == 3:
+                        if original_source_grant is None:
+                            raise RuntimeError("Original source grant missing")
+                        holder.admin.execute(
+                            "INSERT INTO malware_analysis.case_action_grant "
+                            "(workspace_id,customer_id,case_id,principal_id,action,expires_at) "
+                            "VALUES(%s,%s,%s,%s,'retain_raw',%s)",
+                            (*grant_scope, original_source_grant),
+                        )
                 await original_app(scope, receive, observed_send)
+                if (
+                    args.manual_draft
+                    and scope.get("type") == "http"
+                    and scope.get("method") == "POST"
+                ):
+                    if scope.get("path") == manual_save_path and status == 409:
+                        counts = holder.admin.execute(
+                            "SELECT (SELECT count(*) FROM malware_analysis.draft_revision "
+                            "WHERE workspace_id=%s AND customer_id=%s AND case_id=%s),"
+                            "(SELECT count(*) FROM malware_analysis.derived_retention_record "
+                            "WHERE workspace_id=%s AND customer_id=%s AND case_id=%s AND draft_id IS NOT NULL)",
+                            (holder.workspace, holder.customer, seeded["case"]["case_id"]) * 2,
+                        ).fetchone()
+                        stale_observations.append(tuple(counts))
+                    if scope.get("path", "").endswith("/decisions") and status == 200:
+                        approval_observed = True
                 if scope.get("path") == "/session/logout" and status == 204 and not switched:
                     # Synthetic IdP changes subject only after confirmed author logout.
                     # Next signed login resolves the different provisioned DB HUMAN.
@@ -571,6 +634,7 @@ def main():
                     result["first_draft_id"],
                     result["appended_draft_id"],
                     final_state="approved",
+                    **({"contender_id": result["contender_draft_id"]} if args.manual_draft else {}),
                 )
                 approved = holder.admin.execute(
                     "SELECT body_json,content_digest FROM malware_analysis.approved_analysis_snapshot "
@@ -590,24 +654,43 @@ def main():
                 ).fetchall()
                 if (
                     not switched
-                    or decisions != [(drafts[1]["draft_id"], reviewer_id, "accepted")]
+                    or decisions != [(drafts[-1]["draft_id"], reviewer_id, "accepted")]
                     or approved is None
                     or canonical_digest(approved[0]) != approved[1]
                     or approved[1] != result["accepted_content_digest"]
                     or drafts[0]["draft_digest"] != result["first_draft_digest"]
-                    or drafts[1]["draft_digest"] != result["appended_draft_digest"]
+                    or drafts[-1]["draft_digest"] != result["appended_draft_digest"]
                 ):
                     raise RuntimeError("Actual offline selection/review evidence refused")
                 snapshot = load_any_snapshot(approved[0])
                 if (
                     snapshot.schema_version != "1.1"
-                    or snapshot.analysis_revision != 2
+                    or snapshot.analysis_revision != (3 if args.manual_draft else 2)
                     or snapshot.review.reviewer_id != reviewer_id
                     or list(snapshot.review.contributor_principal_ids) != [holder.grantee]
                     or [item.original.decode() for item in snapshot.indicators]
-                    != drafts[1]["originals"]
+                    != drafts[-1]["originals"]
                 ):
                     raise RuntimeError("Actual offline snapshot lineage/literals refused")
+                if args.manual_draft:
+                    restored = holder.admin.execute(
+                        "SELECT expires_at FROM malware_analysis.case_action_grant WHERE workspace_id=%s "
+                        "AND customer_id=%s AND case_id=%s AND principal_id=%s AND action='retain_raw'",
+                        (holder.workspace, holder.customer, seeded["case"]["case_id"], reviewer_id),
+                    ).fetchone()
+                    if (
+                        stale_observations != [(2, 2), (2, 2)]
+                        or post_approval_source_reads != 3
+                        or restored != (original_source_grant,)
+                        or drafts[1]["draft_digest"] != result["contender_draft_digest"]
+                        or result["stale_attempts"] != 2
+                        or result["actual_source_refusal_status"] != 403
+                    ):
+                        raise RuntimeError("Actual manual conflict/source refusal proof refused")
+                    result.update(
+                        actual_conflict_no_extra_draft_or_ledger=True,
+                        actual_original_source_grant_restored=True,
+                    )
                 result.update(
                     actual_offline_drafts_and_retention_verified=bool(args.offline_vt),
                     actual_offline_snapshot_verified=bool(args.offline_vt),
