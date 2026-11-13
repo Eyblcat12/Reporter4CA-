@@ -42,6 +42,17 @@ import {
   parseOfflineSelectionReceipt,
 } from './offline-vt-protocol.js';
 import {
+  DRAFT_SAVE_STORAGE_KEY,
+  citationSourcePath,
+  parseCitationSource,
+  copyDraftInput,
+  prepareDraftSave,
+  draftSaveBody,
+  parseDraftSavePending,
+  draftSavePath,
+  parseDraftSaveReceipt,
+} from './draft-authoring-protocol.js';
+import {
   MANUAL_STORAGE_KEY,
   copyManualInput,
   manualImportBlockReason,
@@ -103,6 +114,12 @@ export function createWorkspaceController({
     subjectRecovery: 'unknown',
     manualPending: null,
     manualRecovery: 'unknown',
+    authoringSource: emptyOfflinePreview(),
+    authoringSources: [],
+    authoringPending: null,
+    authoringRecovery: 'unknown',
+    authoringReceipt: null,
+    authoringEpoch: 0,
     offlinePreview: emptyOfflinePreview(),
     offlinePending: null,
     offlineRecovery: 'unknown',
@@ -135,7 +152,8 @@ export function createWorkspaceController({
     subjectDiscardRequired = false,
     manualDiscardRequired = false,
     reviewDiscardRequired = false,
-    offlineDiscardRequired = false;
+    offlineDiscardRequired = false,
+    authoringDiscardRequired = false;
   const emit = (patch) => {
     const next = { ...state, ...patch };
     if (
@@ -146,6 +164,18 @@ export function createWorkspaceController({
     ) {
       next.offlinePreview = emptyOfflinePreview();
       next.offlineReceipt = null;
+    }
+    if (
+      next.auth !== state.auth ||
+      next.selected !== state.selected ||
+      next.subjects.selectedUnit !== state.subjects.selectedUnit
+    ) {
+      next.authoringSource = emptyOfflinePreview();
+      next.authoringSources = [];
+      next.authoringReceipt = null;
+      next.authoringEpoch = state.authoringEpoch + 1;
+    } else if (next.evidence.selected !== state.evidence.selected) {
+      next.authoringSource = emptyOfflinePreview();
     }
     state = next;
     listeners.forEach((fn) => fn());
@@ -164,8 +194,10 @@ export function createWorkspaceController({
     storage.removeItem(SUBJECT_STORAGE_KEY);
     storage.removeItem(MANUAL_STORAGE_KEY);
     storage.removeItem(OFFLINE_STORAGE_KEY);
+    storage.removeItem(DRAFT_SAVE_STORAGE_KEY);
     storage.removeItem(REVIEW_STORAGE_KEY);
     if (
+      storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null ||
       storage.getItem(OFFLINE_STORAGE_KEY) !== null ||
       storage.getItem(REVIEW_STORAGE_KEY) !== null ||
       storage.getItem(MANUAL_STORAGE_KEY) !== null ||
@@ -511,7 +543,7 @@ export function createWorkspaceController({
       caseEpoch = caseGeneration,
       sequence = ++serial.draftDetail,
       selectedScope = {
-        workspace_id: state.context.workspace_id,
+        ...scope(),
         customer_id: state.selected.customer_id,
         case_id: state.selected.case_id,
       };
@@ -545,6 +577,10 @@ export function createWorkspaceController({
       if (error.status === 401) expired();
       else
         emit({
+          ...([403, 404].includes(error.status) &&
+          state.subjects.selectedUnit?.analysis_unit_id === row.analysis_unit_id
+            ? clearAuthoringContent()
+            : {}),
           draftDetail: {
             status: error.status === 403 || error.status === 404 ? 'unavailable' : 'error',
             mode,
@@ -638,6 +674,46 @@ export function createWorkspaceController({
       return { offlinePending: pending, offlineRecovery: 'ready' };
     } catch {
       return { offlinePending: previous, offlineRecovery: 'unavailable' };
+    }
+  }
+  function restoreAuthoring(authScope) {
+    let previous = null;
+    try {
+      if (state.authoringPending)
+        previous = parseDraftSavePending(JSON.stringify(state.authoringPending), authScope);
+    } catch {
+      /* A different HUMAN never inherits the original intent. */
+    }
+    try {
+      if (authoringDiscardRequired) {
+        storage.removeItem(DRAFT_SAVE_STORAGE_KEY);
+        if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        authoringDiscardRequired = false;
+        previous = null;
+      }
+      const raw = storage.getItem(DRAFT_SAVE_STORAGE_KEY);
+      let pending = previous;
+      if (raw !== null) {
+        try {
+          const restored = parseDraftSavePending(raw, authScope);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(restored))
+            return { authoringPending: previous, authoringRecovery: 'unavailable' };
+          pending = restored;
+        } catch {
+          // A known uncertain intent must survive storage corruption until explicit discard.
+          if (previous) return { authoringPending: previous, authoringRecovery: 'unavailable' };
+          storage.removeItem(DRAFT_SAVE_STORAGE_KEY);
+          if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        }
+      }
+      if (pending && JSON.stringify(pending) !== raw) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(DRAFT_SAVE_STORAGE_KEY, saved);
+        if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== saved) throw new Error('Recovery changed.');
+      }
+      return { authoringPending: pending, authoringRecovery: 'ready' };
+    } catch {
+      return { authoringPending: previous, authoringRecovery: 'unavailable' };
     }
   }
   function restoreManual(authScope) {
@@ -820,6 +896,7 @@ export function createWorkspaceController({
   }
 
   function offlineLaneClear() {
+    if (!authoringLaneClear()) return false;
     if (state.offlinePending || state.offlineRecovery !== 'ready' || offlineDiscardRequired)
       return false;
     try {
@@ -839,6 +916,7 @@ export function createWorkspaceController({
 
   function offlineOtherLanesReady() {
     return (
+      authoringLaneClear() &&
       reviewOtherLanesReady() &&
       !state.reviewPending &&
       state.reviewRecovery === 'ready' &&
@@ -896,6 +974,12 @@ export function createWorkspaceController({
       if (error.status === 401) expired();
       else
         emit({
+          ...([403, 404].includes(error.status) &&
+          state.authoringSources.some(
+            (item) => item.source_pin.evidence_id === target.source.evidence_id,
+          )
+            ? clearAuthoringContent()
+            : {}),
           offlinePreview: {
             status: error.status === 403 || error.status === 404 ? 'unavailable' : 'error',
             value: null,
@@ -1037,6 +1121,272 @@ export function createWorkspaceController({
                 : 'Unable to confirm this exact offline selection. Check the preview, inputs and recovery.',
           message: state.offlinePending
             ? 'Explicit replay requires the original preview and choices. Discard only removes local recovery.'
+            : '',
+        });
+      }
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
+  function authoringLaneClear() {
+    if (
+      state.authoringPending ||
+      state.authoringRecovery !== 'ready' ||
+      authoringDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return false;
+    try {
+      if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) === null) return true;
+      emit({
+        ...restoreAuthoring(scope()),
+        error: 'Resolve the saved manual draft before continuing.',
+      });
+    } catch {
+      emit({
+        authoringRecovery: 'unavailable',
+        error: 'Recheck draft save recovery before continuing.',
+      });
+    }
+    return false;
+  }
+  function authoringOtherLanesReady() {
+    return (
+      reviewOtherLanesReady() &&
+      !state.reviewPending &&
+      state.reviewRecovery === 'ready' &&
+      !reviewDiscardRequired &&
+      !state.offlinePending &&
+      state.offlineRecovery === 'ready' &&
+      !offlineDiscardRequired &&
+      storage.getItem(REVIEW_STORAGE_KEY) === null &&
+      storage.getItem(OFFLINE_STORAGE_KEY) === null
+    );
+  }
+  function authoringUnit() {
+    const unit = state.subjects.selectedUnit;
+    return state.selected &&
+      state.subjects.units.status === 'ready' &&
+      state.subjects.units.items.includes(unit)
+      ? unit
+      : null;
+  }
+  function clearAuthoringContent() {
+    serial.draftDetail++;
+    return {
+      authoringSource: { status: 'unavailable', value: null, error: '' },
+      authoringSources: [],
+      authoringEpoch: state.authoringEpoch + 1,
+      draftDetail: emptyDraftDetail(),
+    };
+  }
+  async function loadAuthoringSource() {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const target = offlineTarget();
+    if (!target) return;
+    const epoch = generation,
+      caseEpoch = caseGeneration;
+    const loading = { status: 'loading', value: null, error: '' };
+    const current = () => offlineSession(epoch, caseEpoch) && state.authoringSource === loading;
+    emit({ authoringSource: loading });
+    try {
+      const source = await api(citationSourcePath(target.scope, target.unit, target.source), {
+        limit: 65536,
+        responseParser: (raw) => parseCitationSource(raw, target.scope, target.unit, target.source),
+      });
+      if (!current()) return;
+      const sources = state.authoringSources.filter(
+        (item) => item.source_pin.evidence_id !== source.source_pin.evidence_id,
+      );
+      sources.push(source);
+      if (
+        sources.length > 1000 ||
+        new TextEncoder().encode(JSON.stringify(sources)).length > 2 * 1024 * 1024
+      )
+        throw new Error('Source collection exceeds the authoring limit.');
+      emit({
+        authoringSource: { status: 'ready', value: source, error: '' },
+        authoringSources: sources,
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) expired();
+      else {
+        const denied = [403, 404].includes(error.status);
+        emit({
+          ...(denied ? clearAuthoringContent() : {}),
+          authoringSource: {
+            status: denied ? 'unavailable' : 'error',
+            value: null,
+            error: denied
+              ? 'Citation source is unavailable with current case or source access.'
+              : 'Unable to verify this citation source. Retry or inspect the evidence.',
+          },
+        });
+      }
+    }
+  }
+  async function sendDraftSave(input, replay = false) {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      state.authoringRecovery !== 'ready' ||
+      authoringDiscardRequired
+    )
+      return;
+    const unit = authoringUnit();
+    if (!unit || (!replay && (state.authoringPending || state.selected.state === 'archived')))
+      return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      csrf = verifiedSessionCsrf;
+    const sources = state.authoringSources,
+      detail = state.draftDetail;
+    const selectedScope = {
+      ...scope(),
+      customer_id: state.selected.customer_id,
+      case_id: state.selected.case_id,
+    };
+    const row =
+      state.drafts.status === 'ready' && state.drafts.items.includes(state.drafts.selected)
+        ? state.drafts.selected
+        : null;
+    const sessionCurrent = () => offlineSession(epoch, caseEpoch);
+    const unitCurrent = () => state.subjects.selectedUnit === unit;
+    const selectionCurrent = () =>
+      unitCurrent() &&
+      state.authoringSources === sources &&
+      (replay || (state.drafts.selected === row && state.draftDetail === detail));
+    let pending = state.authoringPending;
+    locked = true;
+    emit({
+      sending: true,
+      error: '',
+      message: 'Checking the manual draft…',
+      authoringReceipt: null,
+    });
+    try {
+      const copied = copyDraftInput(input);
+      if (!authoringOtherLanesReady())
+        throw new Error('Resolve other saved commands before saving a draft.');
+      const base =
+        copied.initial_language === null && detail.status === 'ready' && detail.mode === 'content'
+          ? detail.value
+          : null;
+      let body;
+      if (replay) {
+        pending = parseDraftSavePending(JSON.stringify(pending), selectedScope);
+        if (pending.analysis_unit_id !== unit.analysis_unit_id)
+          throw new Error('Select the original analysis unit before replay.');
+        if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== JSON.stringify(pending))
+          throw new Error('The original draft recovery changed.');
+        body = await draftSaveBody(pending, unit, sources, base, copied, hashBytes);
+      } else {
+        if (
+          copied.initial_language === null &&
+          (!row ||
+            row.analysis_unit_id !== unit.analysis_unit_id ||
+            !base ||
+            base.draft_id !== row.draft_id ||
+            base.draft_digest !== row.draft_digest ||
+            base.evidence_set_digest !== row.evidence_set_digest ||
+            base.analysis_revision_decimal !== row.analysis_revision_decimal)
+        )
+          throw new Error('Open the exact selected draft content before editing it.');
+        if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null)
+          throw new Error('Draft recovery already exists.');
+        const prepared = await prepareDraftSave(
+          selectedScope,
+          unit,
+          sources,
+          base,
+          copied,
+          randomUUID,
+          hashBytes,
+        );
+        if (!sessionCurrent()) return;
+        if (
+          !selectionCurrent() ||
+          !authoringOtherLanesReady() ||
+          storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null
+        )
+          throw new Error('The draft or source selection changed while preparing the save.');
+        pending = prepared.pending;
+        body = prepared.body;
+        emit({ authoringPending: pending });
+        if (!sessionCurrent() || !selectionCurrent()) return;
+        try {
+          storage.setItem(DRAFT_SAVE_STORAGE_KEY, JSON.stringify(pending));
+          if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== JSON.stringify(pending))
+            throw new Error('Recovery readback failed.');
+        } catch {
+          emit({ authoringRecovery: 'unavailable' });
+          throw new Error('The original draft save intent could not be stored.');
+        }
+      }
+      if (!sessionCurrent()) return;
+      if (
+        !selectionCurrent() ||
+        !authoringOtherLanesReady() ||
+        storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== JSON.stringify(pending)
+      )
+        throw new Error('The original draft or recovery changed before sending.');
+      const receipt = await api(draftSavePath(pending), {
+        method: 'POST',
+        body,
+        limit: 65536,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          'X-Request-ID': pending.request_id,
+          'Idempotency-Key': pending.idempotency_key,
+        },
+        responseParser: (raw) => parseDraftSaveReceipt(raw, pending),
+      });
+      if (!sessionCurrent()) return;
+      if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== JSON.stringify(pending))
+        throw new Error('The response arrived but the original recovery changed.');
+      storage.removeItem(DRAFT_SAVE_STORAGE_KEY);
+      if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null)
+        throw new Error('The response arrived but recovery could not be removed.');
+      const sameUnit = unitCurrent();
+      emit({
+        authoringPending: null,
+        authoringRecovery: 'ready',
+        authoringReceipt: sameUnit ? { ...receipt, case_id: pending.case_id } : null,
+        ...(sameUnit
+          ? { authoringEpoch: state.authoringEpoch + 1, draftDetail: emptyDraftDetail() }
+          : {}),
+        error: '',
+        message: 'Draft save confirmed. Open the recorded revision to inspect and submit it.',
+      });
+      if (sameUnit) await loadDrafts();
+    } catch (error) {
+      if (!sessionCurrent()) return;
+      if (error.status === 401) expired();
+      else {
+        try {
+          if (
+            storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== (pending ? JSON.stringify(pending) : null)
+          )
+            emit({ authoringRecovery: 'unavailable' });
+        } catch {
+          emit({ authoringRecovery: 'unavailable' });
+        }
+        const denied = unitCurrent() && [403, 404, 409].includes(error.status);
+        emit({
+          ...(denied ? clearAuthoringContent() : {}),
+          error:
+            error.status === 409
+              ? 'Draft save conflict. Inspect current revisions before choosing a new action.'
+              : error.status === 403 || error.status === 404
+                ? 'Draft save is unavailable with current case or source rights.'
+                : error.message || 'Unable to confirm the manual draft save.',
+          message: state.authoringPending
+            ? 'Keep the original inputs. Explicit replay must reconstruct the same draft and request.'
             : '',
         });
       }
@@ -1614,6 +1964,9 @@ export function createWorkspaceController({
       const offlineRecovered = clearRecoveryRequired
         ? { offlinePending: null, offlineRecovery: 'unavailable' }
         : restoreOffline(selectedScope);
+      const authoringRecovered = clearRecoveryRequired
+        ? { authoringPending: null, authoringRecovery: 'unavailable' }
+        : restoreAuthoring(selectedScope);
       emit({
         context,
         session,
@@ -1621,6 +1974,7 @@ export function createWorkspaceController({
         recovery,
         ...recovered,
         ...manualRecovered,
+        ...authoringRecovered,
         ...offlineRecovered,
         ...reviewRecovered,
         auth: 'ready',
@@ -1859,6 +2213,39 @@ export function createWorkspaceController({
       }
     },
 
+    loadAuthoringSource,
+    createDraftSave(input) {
+      return sendDraftSave(input);
+    },
+    replayDraftSave(input) {
+      if (state.authoringPending) return sendDraftSave(input, true);
+    },
+    recheckAuthoringStorage() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      if (clearRecoveryRequired) return connect();
+      emit({ ...restoreAuthoring(scope()), error: '', message: '' });
+    },
+    discardDraftSave() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      authoringDiscardRequired = true;
+      try {
+        storage.removeItem(DRAFT_SAVE_STORAGE_KEY);
+        if (storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        authoringDiscardRequired = false;
+        emit({
+          authoringPending: null,
+          authoringRecovery: 'ready',
+          authoringEpoch: state.authoringEpoch + 1,
+          error: '',
+          message: 'Local draft recovery removed. Committed revisions remain on the server.',
+        });
+      } catch {
+        emit({
+          authoringRecovery: 'unavailable',
+          error: 'Recovery could not be removed. Recheck storage to finish discarding it.',
+        });
+      }
+    },
     loadOfflinePreview,
     createOfflineSelection(input) {
       return sendOfflineSelection(input);
@@ -2129,6 +2516,8 @@ export function createWorkspaceController({
         subjectRecovery: 'unknown',
         manualPending: null,
         manualRecovery: 'unknown',
+        authoringPending: null,
+        authoringRecovery: 'unknown',
         offlinePending: null,
         offlineRecovery: 'unknown',
         reviewPending: null,

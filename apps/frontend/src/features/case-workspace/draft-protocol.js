@@ -1,10 +1,13 @@
 import { bytes as byteSize, uuid } from './protocol.js';
+import { parseSubjectPage } from './subject-protocol.js';
 
 // Read-only display contracts. Numeric wire integers become decimal strings;
 // these DTOs must never be serialized as review mutation commands.
 const MAX_INT64 = '9223372036854775807';
 const RAW_LIMIT = 3 * 1024 * 1024;
 const INTEGER = Symbol('draft integer token');
+const authoringViews = new WeakMap();
+const citationSources = new WeakMap();
 const STATES = ['proposed', 'in_review', 'approved', 'rejected', 'superseded'];
 const CONFIDENCE = ['high', 'medium', 'low', 'unknown'];
 const INDICATOR_TYPES = ['ip', 'hash', 'domain', 'url', 'filename', 'registry_key', 'mutex'];
@@ -743,11 +746,589 @@ export async function parseDraftView(raw, scope, selectedRow) {
     need((await sha256(entry.bytes)) === entry.value.sha256);
     capsules.set(entry.value, entry.decoded);
   }
-  return Object.freeze({
+  const result = Object.freeze({
     ...metadataDTO(value),
     content: display(value.content, capsules),
     author_principal_id: value.author_principal_id,
     contributor_principal_ids: display(value.contributor_principal_ids),
     created_at: value.created_at,
   });
+  authoringViews.set(result, { value, owner: ownerPins(scope, false) });
+  return result;
+}
+
+const MANUAL_FIELDS = [
+  'language',
+  'summary',
+  'methods',
+  'scope_explanation',
+  'claims',
+  'indicators',
+  'behaviors',
+  'conclusion',
+  'recommendations',
+  'narrative_variants',
+  'attack_mappings',
+  'limitations',
+  'citations',
+];
+const SOURCE_PIN_FIELDS = [
+  'evidence_id',
+  'capture_id',
+  'artifact_sha256',
+  'artifact_size_bytes_decimal',
+  'envelope_digest',
+  'custody_revision_decimal',
+  'deletion_epoch_decimal',
+];
+const PROVENANCE_FIELDS = [
+  'schema_version',
+  'evidence_id',
+  'workspace_id',
+  'customer_id',
+  'case_id',
+  'subject_sha256',
+  'artifact_sha256',
+  'rights_policy_ref',
+  'source_type',
+  'source_name',
+  'collected_at',
+  'observed_at',
+  'asset_id',
+  'attribution',
+];
+function ownerPins(scope, required = true) {
+  scopeMatch(scope, scope);
+  if (!required && (scope.origin === undefined || scope.principal_id === undefined)) return null;
+  const url = new URL(scope.origin);
+  need(
+    uuid(scope.principal_id) &&
+      url.origin === scope.origin &&
+      !url.username &&
+      !url.password &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))),
+  );
+  return Object.freeze(
+    Object.fromEntries(
+      ['origin', 'principal_id', 'workspace_id', 'customer_id', 'case_id'].map((key) => [
+        key,
+        scope[key],
+      ]),
+    ),
+  );
+}
+function sameOwner(left, right) {
+  need(left && right && Object.keys(left).every((key) => left[key] === right[key]));
+}
+function rawClone(value) {
+  return rawDraftJSON(canonical(value));
+}
+function numericToken(value, positive = false, maximum = MAX_INT64) {
+  need(decimal(value, positive, maximum));
+  return Object.freeze({ [INTEGER]: value });
+}
+function unitCopy(unit, scope) {
+  return parseSubjectPage(
+    {
+      contract_version: 'case-subject-page-v1',
+      scope: Object.fromEntries(
+        ['workspace_id', 'customer_id', 'case_id'].map((key) => [key, scope[key]]),
+      ),
+      kind: 'analysis-units',
+      items: [unit],
+      next_after: null,
+    },
+    'analysis-units',
+    scope,
+  ).items[0];
+}
+function provenance(value, scope) {
+  shape(value, PROVENANCE_FIELDS);
+  scopeMatch(value, scope);
+  shape(value.rights_policy_ref, ['policy_id', 'version']);
+  need(
+    value.schema_version === '1.0' &&
+      uuid(value.evidence_id) &&
+      nullable(value.subject_sha256, digest) &&
+      digest(value.artifact_sha256) &&
+      identifier(value.rights_policy_ref.policy_id) &&
+      ['provider_report', 'local_static', 'manual_import', 'analyst_observation'].includes(
+        value.source_type,
+      ) &&
+      text(value.source_name) &&
+      utc(value.collected_at) &&
+      nullable(value.observed_at, utc) &&
+      nullable(value.asset_id, uuid) &&
+      nullable(value.attribution, text),
+  );
+  integer(value.rights_policy_ref.version, true);
+}
+export function citationSourcePath(scope, unit, evidence) {
+  ownerPins(scope);
+  need(uuid(unit?.analysis_unit_id) && uuid(evidence?.evidence_id));
+  return (
+    '/cases/' +
+    scope.case_id +
+    '/analysis-units/' +
+    unit.analysis_unit_id +
+    '/evidence/' +
+    evidence.evidence_id +
+    '/citation-source'
+  );
+}
+export function parseCitationSource(raw, scope, unit, evidence) {
+  const owner = ownerPins(scope);
+  const selectedUnit = unitCopy(unit, scope);
+  need(typeof raw === 'string' && byteSize(raw) <= 65536);
+  const value = rawDraftJSON(raw);
+  shape(value, [
+    'contract_version',
+    'scope',
+    'analysis_unit',
+    'source_pin',
+    'provenance',
+    'media_type',
+    'locator_kinds',
+  ]);
+  shape(value.scope, ['workspace_id', 'customer_id', 'case_id']);
+  scopeMatch(value.scope, scope);
+  const receivedUnit = unitCopy(value.analysis_unit, scope);
+  need(canonical(receivedUnit) === canonical(selectedUnit));
+  const pin = value.source_pin;
+  shape(pin, SOURCE_PIN_FIELDS);
+  provenance(value.provenance, scope);
+  need(
+    value.contract_version === 'citation-source-v1' &&
+      uuid(pin.evidence_id) &&
+      uuid(pin.capture_id) &&
+      digest(pin.artifact_sha256) &&
+      digest(pin.envelope_digest) &&
+      decimal(pin.artifact_size_bytes_decimal, true) &&
+      decimal(pin.custody_revision_decimal, true) &&
+      pin.deletion_epoch_decimal === '0' &&
+      ['text/plain', 'application/json'].includes(value.media_type) &&
+      pin.evidence_id === value.provenance.evidence_id &&
+      pin.artifact_sha256 === value.provenance.artifact_sha256 &&
+      value.provenance.subject_sha256 === (selectedUnit.primary_sample?.sha256 ?? null),
+  );
+  need(
+    evidence?.recorded_availability === 'available' &&
+      [
+        'evidence_id',
+        'capture_id',
+        'artifact_sha256',
+        'envelope_digest',
+        'artifact_size_bytes_decimal',
+        'custody_revision_decimal',
+        'deletion_epoch_decimal',
+      ].every((key) => evidence[key] === pin[key]) &&
+      evidence.media_type === value.media_type &&
+      evidence.source_type === value.provenance.source_type &&
+      evidence.source_name === value.provenance.source_name &&
+      evidence.subject_sha256 === value.provenance.subject_sha256,
+  );
+  const eligible =
+    value.provenance.source_type === 'manual_import' && value.media_type === 'application/json'
+      ? ['text', 'json_pointer_exact']
+      : ['text'];
+  array(value.locator_kinds, (item) => eligible.includes(item), 1, 2);
+  need(canonical(value.locator_kinds) === canonical(eligible));
+  const result = display(value);
+  citationSources.set(result, { value, owner });
+  return result;
+}
+function copySemantic(value, depth = 0, budget = { nodes: 0, bytes: 0 }) {
+  need(depth <= 32 && ++budget.nodes <= 100000);
+  if (value === null) return null;
+  if (typeof value === 'string') {
+    need(scalar(value));
+    budget.bytes += byteSize(value);
+    need(budget.bytes <= 2 * 1024 * 1024);
+    return value;
+  }
+  need(value && typeof value === 'object');
+  if (Array.isArray(value)) {
+    need(Object.getPrototypeOf(value) === Array.prototype);
+    array(value, () => true, 0, 1000);
+    return Object.freeze(value.map((item) => copySemantic(item, depth + 1, budget)));
+  }
+  need([Object.prototype, null].includes(Object.getPrototypeOf(value)));
+  const descriptors = Object.getOwnPropertyDescriptors(value);
+  const keys = Reflect.ownKeys(value);
+  need(
+    keys.length <= 5000 &&
+      keys.every(
+        (key) =>
+          typeof key === 'string' &&
+          key === key.normalize('NFC') &&
+          descriptors[key].enumerable &&
+          'value' in descriptors[key],
+      ),
+  );
+  return Object.freeze(
+    Object.fromEntries(
+      keys.map((key) => [key, copySemantic(descriptors[key].value, depth + 1, budget)]),
+    ),
+  );
+}
+export function copyDraftInput(input) {
+  shape(input, ['confirmed', 'initial_language', 'changes']);
+  need(
+    input.confirmed === true &&
+      (input.initial_language === null || ['en', 'vi'].includes(input.initial_language)),
+  );
+  const changes = copySemantic(input.changes);
+  need(
+    !Array.isArray(changes) &&
+      changes !== null &&
+      Object.keys(changes).every((key) => MANUAL_FIELDS.includes(key)),
+  );
+  return Object.freeze({ confirmed: true, initial_language: input.initial_language, changes });
+}
+function normalizedProse(value) {
+  if (typeof value === 'string') return value.normalize('NFC');
+  if (Array.isArray(value)) return value.map(normalizedProse);
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value).map(([key, child]) => [key, normalizedProse(child)]),
+    );
+  return value;
+}
+function decodedCapsule(value) {
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+    Uint8Array.from(atob(value.data), (char) => char.charCodeAt(0)),
+  );
+}
+function indicatorFields(row, successor) {
+  return {
+    id: row.id,
+    type: row.type,
+    normalization_kind: successor
+      ? row.normalization_kind
+      : row.type === 'hash'
+        ? ({ 32: 'md5', 40: 'sha1' }[row.value.length] ?? 'sha256')
+        : row.type,
+    original: successor ? decodedCapsule(row.original) : row.value,
+    role: row.role,
+    disposition: row.disposition,
+    citation_ids: row.citation_ids,
+    original_citation_ids: successor ? row.original_citation_ids : [],
+  };
+}
+function citationFields(row) {
+  const loc = row.locator;
+  return {
+    id: row.id,
+    evidence_id: row.evidence_id,
+    locator:
+      loc.kind === 'json_pointer_exact'
+        ? { kind: loc.kind, value: decodedCapsule(loc.pointer) }
+        : { ...loc },
+  };
+}
+export function manualDraftFields(view) {
+  const base = authoringViews.get(view);
+  need(base);
+  const content = base.value.content;
+  return display(
+    Object.fromEntries(
+      MANUAL_FIELDS.map((key) => [
+        key,
+        key === 'indicators'
+          ? content.indicators.map((row) => indicatorFields(row, content.schema_version === '1.1'))
+          : key === 'citations'
+            ? content.citations.map(citationFields)
+            : content[key],
+      ]),
+    ),
+  );
+}
+export function normalizeManualObservable(kind, original) {
+  need(typeof kind === 'string' && scalar(original) && byteSize(original) <= 4096);
+  const sizes = { md5: 32, sha1: 40, sha256: 64 };
+  if (Object.hasOwn(sizes, kind)) {
+    const valid = original.length === sizes[kind] && /^[A-Fa-f0-9]+$/.test(original);
+    return {
+      status: valid ? 'normalized' : 'invalid',
+      canonical: valid ? original.toLowerCase() : null,
+    };
+  }
+  if (kind === 'filename')
+    return { status: original ? 'normalized' : 'invalid', canonical: original };
+  return { status: 'unsupported', canonical: null };
+}
+async function makeCapsule(value, maximum, allowEmpty, hashBytes) {
+  need(scalar(value) && byteSize(value) <= maximum && (allowEmpty || value.length > 0));
+  const raw = new TextEncoder().encode(value);
+  const hash = await hashBytes(raw);
+  need(digest(hash));
+  return {
+    version: 'exact-utf8-v1',
+    encoding: 'base64',
+    data: btoa(String.fromCharCode(...raw)),
+    byte_length: numericToken(String(raw.length)),
+    sha256: hash,
+  };
+}
+async function changedIndicator(row, successor, existing, hashBytes) {
+  shape(row, [
+    'id',
+    'type',
+    'normalization_kind',
+    'original',
+    'role',
+    'disposition',
+    'citation_ids',
+    'original_citation_ids',
+  ]);
+  if (existing && canonical(indicatorFields(existing, successor)) === canonical(row))
+    return rawClone(existing);
+  need(
+    identifier(row.id) &&
+      INDICATOR_TYPES.includes(row.type) &&
+      (row.type === 'hash'
+        ? ['md5', 'sha1', 'sha256'].includes(row.normalization_kind)
+        : row.normalization_kind === row.type),
+  );
+  if (!successor) {
+    need(text(row.original) && row.original_citation_ids.length === 0);
+    return {
+      id: row.id,
+      type: row.type,
+      value: row.original,
+      role: row.role,
+      disposition: row.disposition,
+      citation_ids: [...row.citation_ids],
+    };
+  }
+  const normalized = normalizeManualObservable(row.normalization_kind, row.original);
+  return {
+    id: row.id,
+    type: row.type,
+    original: await makeCapsule(row.original, 4096, false, hashBytes),
+    normalization_version: 'reporter-observable-exact-v1',
+    normalization_kind: row.normalization_kind,
+    normalization_status: normalized.status,
+    canonical:
+      normalized.canonical === null
+        ? null
+        : await makeCapsule(normalized.canonical, 4096, true, hashBytes),
+    role: row.role,
+    disposition: row.disposition,
+    citation_ids: [...row.citation_ids],
+    original_citation_ids: [...row.original_citation_ids],
+  };
+}
+async function changedCitation(row, successor, existing, sourceMap, used, hashBytes) {
+  shape(row, ['id', 'evidence_id', 'locator']);
+  if (existing && canonical(citationFields(existing)) === canonical(row)) return rawClone(existing);
+  const source = sourceMap.get(row.evidence_id);
+  need(source && identifier(row.id));
+  const loc = row.locator;
+  let result;
+  if (loc.kind === 'text') {
+    shape(loc, ['kind', 'value']);
+    need(source.locator_kinds.includes('text') && text(loc.value));
+    result = { ...loc };
+  } else if (loc.kind === 'json_pointer_exact') {
+    shape(loc, ['kind', 'value']);
+    need(successor && source.locator_kinds.includes('json_pointer_exact'));
+    pointer(loc.value);
+    result = { kind: loc.kind, pointer: await makeCapsule(loc.value, 2048, true, hashBytes) };
+  } else {
+    shape(loc, ['kind', 'value']);
+    need(
+      !successor &&
+        loc.kind === 'json_pointer' &&
+        source.locator_kinds.includes('json_pointer_exact'),
+    );
+    need(loc.value === loc.value.normalize('NFC'));
+    pointer(loc.value);
+    result = { ...loc };
+  }
+  const provenanceFields = Object.fromEntries(
+    Object.entries(source.provenance).filter(([key]) => key !== 'schema_version'),
+  );
+  used.set(source.source_pin.evidence_id, source.source_pin);
+  return { id: row.id, ...rawClone(provenanceFields), locator: result, availability: 'available' };
+}
+function checkSample(content, unit) {
+  need(
+    content.analysis_unit_id === unit.analysis_unit_id &&
+      content.subject_kind === unit.subject_kind &&
+      content.primary_sample_id === unit.primary_sample_id,
+  );
+  if (unit.primary_sample) {
+    need(
+      content.sample &&
+        content.sample.sha256 === unit.primary_sample.sha256 &&
+        (content.sample.size_bytes === null ? null : integer(content.sample.size_bytes)) ===
+          unit.primary_sample.size_bytes_decimal &&
+        content.sample.name === unit.primary_sample.name &&
+        content.sample.identity_status === unit.primary_sample.identity_status,
+    );
+  } else need(content.sample === null);
+}
+export async function composeDraftSave(scope, unit, sources, baseView, input, hashBytes = sha256) {
+  const owner = ownerPins(scope);
+  scope = owner;
+  const selectedUnit = unitCopy(unit, scope);
+  const copied = copyDraftInput(input);
+  array(sources, () => true, 0, 1000);
+  const sourceMap = new Map();
+  for (const source of sources) {
+    const entry = citationSources.get(source);
+    need(entry);
+    sameOwner(entry.owner, owner);
+    need(entry.value.analysis_unit.analysis_unit_id === selectedUnit.analysis_unit_id);
+    need(!sourceMap.has(entry.value.source_pin.evidence_id));
+    sourceMap.set(entry.value.source_pin.evidence_id, entry.value);
+  }
+  let content, base;
+  if (baseView === null) {
+    need(['en', 'vi'].includes(copied.initial_language));
+    need(
+      MANUAL_FIELDS.filter((key) => key !== 'language').every((key) =>
+        Object.hasOwn(copied.changes, key),
+      ),
+    );
+    need(
+      !Object.hasOwn(copied.changes, 'language') ||
+        copied.changes.language === copied.initial_language,
+    );
+    const sample = selectedUnit.primary_sample;
+    content = {
+      schema_version: '1.1',
+      canonicalization_profile: 'analysis-nfc-capsules-v1',
+      workspace_id: scope.workspace_id,
+      customer_id: scope.customer_id,
+      case_id: scope.case_id,
+      analysis_unit_id: selectedUnit.analysis_unit_id,
+      subject_kind: selectedUnit.subject_kind,
+      primary_sample_id: selectedUnit.primary_sample_id,
+      analysis_revision: numericToken('1', true),
+      language: copied.initial_language,
+      sample: sample
+        ? {
+            sha256: sample.sha256,
+            size_bytes:
+              sample.size_bytes_decimal === null ? null : numericToken(sample.size_bytes_decimal),
+            identity_status: sample.identity_status,
+            name: sample.name,
+          }
+        : null,
+    };
+    base = { draft_id: null, revision: '0', draft_digest: null, evidence_set_digest: null };
+  } else {
+    const entry = authoringViews.get(baseView);
+    need(entry && copied.initial_language === null && Object.keys(copied.changes).length > 0);
+    sameOwner(entry.owner, owner);
+    scopeMatch(entry.value.content, scope);
+    content = rawClone(entry.value.content);
+    checkSample(content, selectedUnit);
+    const revision = integer(content.analysis_revision, true, '9223372036854775806');
+    base = {
+      draft_id: entry.value.draft_id,
+      revision,
+      draft_digest: entry.value.draft_digest,
+      evidence_set_digest: entry.value.evidence_set_digest,
+    };
+    content.analysis_revision = numericToken(String(BigInt(revision) + 1n), true);
+  }
+  const used = new Map();
+  const successor = content.schema_version === '1.1';
+  const originalCitations = new Map((content.citations ?? []).map((row) => [row.id, row]));
+  const originalIndicators = new Map((content.indicators ?? []).map((row) => [row.id, row]));
+  // Input, unit and source observations are copied before the first async hash.
+  for (const [key, value] of Object.entries(copied.changes)) {
+    if (key !== 'citations' && key !== 'indicators') content[key] = normalizedProse(value);
+  }
+  if (Object.hasOwn(copied.changes, 'citations')) {
+    array(copied.changes.citations, () => true, 1);
+    content.citations = [];
+    for (const row of copied.changes.citations)
+      content.citations.push(
+        await changedCitation(
+          row,
+          successor,
+          originalCitations.get(row.id),
+          sourceMap,
+          used,
+          hashBytes,
+        ),
+      );
+  }
+  if (Object.hasOwn(copied.changes, 'indicators')) {
+    array(copied.changes.indicators, () => true);
+    content.indicators = [];
+    for (const row of copied.changes.indicators)
+      content.indicators.push(
+        await changedIndicator(row, successor, originalIndicators.get(row.id), hashBytes),
+      );
+  }
+  checkSample(content, selectedUnit);
+  const capsules = [];
+  const revision = integer(content.analysis_revision, true);
+  validateContent(
+    content,
+    scope,
+    { analysis_unit_id: selectedUnit.analysis_unit_id, analysis_revision_decimal: revision },
+    capsules,
+  );
+  for (const entry of capsules) need((await hashBytes(entry.bytes)) === entry.value.sha256);
+  if (successor) {
+    for (const row of content.indicators) {
+      const expected = normalizeManualObservable(
+        row.normalization_kind,
+        decodedCapsule(row.original),
+      );
+      need(
+        row.normalization_status === expected.status &&
+          (row.canonical === null ? null : decodedCapsule(row.canonical)) === expected.canonical,
+      );
+    }
+  }
+  const contentWire = canonical(content);
+  need(byteSize(contentWire) <= 2 * 1024 * 1024);
+  const evidence = [...content.citations].sort((left, right) =>
+    left.id < right.id ? -1 : left.id > right.id ? 1 : 0,
+  );
+  const draftDigest = await hashBytes(new TextEncoder().encode(contentWire));
+  const evidenceDigest = await hashBytes(new TextEncoder().encode(canonical(evidence)));
+  need(digest(draftDigest) && digest(evidenceDigest));
+  const body = canonical({
+    content,
+    base_revision: numericToken(base.revision),
+    evidence_set_digest: evidenceDigest,
+  });
+  need(byteSize(contentWire) <= 2 * 1024 * 1024 && byteSize(body) <= 2 * 1024 * 1024);
+  return Object.freeze({
+    body,
+    base: display(base),
+    schema_version: content.schema_version,
+    analysis_revision_decimal: revision,
+    draft_digest: draftDigest,
+    evidence_set_digest: evidenceDigest,
+    initial_language: copied.initial_language,
+    edited_fields: Object.freeze(Object.keys(copied.changes).sort()),
+    source_pins: display(
+      [...used.values()].sort((left, right) =>
+        left.evidence_id < right.evidence_id ? -1 : left.evidence_id > right.evidence_id ? 1 : 0,
+      ),
+    ),
+  });
+}
+export function readDraftSaveReceipt(raw, pins) {
+  const value = rawDraftJSON(raw);
+  shape(value, ['draft_id', 'analysis_revision', 'draft_digest', 'evidence_set_digest', 'state']);
+  need(
+    uuid(value.draft_id) &&
+      value.draft_id !== pins.base.draft_id &&
+      integer(value.analysis_revision, true) === pins.analysis_revision_decimal &&
+      value.draft_digest === pins.draft_digest &&
+      value.evidence_set_digest === pins.evidence_set_digest &&
+      value.state === 'proposed',
+  );
+  return display(metadataDTO(value));
 }

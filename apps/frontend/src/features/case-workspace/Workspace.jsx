@@ -6,6 +6,7 @@ import { ManualEvidencePanel } from './ManualEvidencePanel.jsx';
 import { DraftPanel } from './DraftPanel.jsx';
 import { ReviewActions } from './ReviewActions.jsx';
 import { OfflineVtPanel } from './OfflineVtPanel.jsx';
+import { ManualDraftPanel } from './ManualDraftPanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -75,8 +76,13 @@ function WorkspaceView({ controller, state }) {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
   const ready = state.auth === 'ready';
+  const authoringBlocked =
+    !!state.authoringPending ||
+    (state.authoringRecovery != null && state.authoringRecovery !== 'ready');
   const offlineBlocked =
-    !!state.offlinePending || (state.offlineRecovery != null && state.offlineRecovery !== 'ready');
+    authoringBlocked ||
+    !!state.offlinePending ||
+    (state.offlineRecovery != null && state.offlineRecovery !== 'ready');
   const newCommandBlocked =
     offlineBlocked ||
     !!state.pending ||
@@ -354,6 +360,7 @@ function WorkspaceView({ controller, state }) {
                   state={state}
                 />
               )}
+              <ManualDraftPanel controller={controller} state={state} />
               <OfflineVtPanel controller={controller} state={state} />
               <ReviewActions
                 key={`review:${state.session?.principal_id}:${state.selected?.case_id}:${state.drafts?.selected?.draft_id}:${state.draftDetail?.status}:${state.draftDetail?.mode}:${state.draftDetail?.value?.state}`}

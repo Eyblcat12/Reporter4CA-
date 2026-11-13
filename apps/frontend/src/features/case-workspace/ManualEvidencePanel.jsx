@@ -207,13 +207,15 @@ function ManualPanelView({ controller, state }) {
     !!state.pending ||
     !!state.subjectPending ||
     !!state.reviewPending ||
-    !!state.offlinePending;
+    !!state.offlinePending ||
+    !!state.authoringPending;
   const storageBlocked =
     state.recovery !== 'ready' ||
     state.subjectRecovery !== 'ready' ||
     state.manualRecovery !== 'ready' ||
     (state.reviewRecovery != null && state.reviewRecovery !== 'ready') ||
-    (state.offlineRecovery != null && state.offlineRecovery !== 'ready');
+    (state.offlineRecovery != null && state.offlineRecovery !== 'ready') ||
+    (state.authoringRecovery != null && state.authoringRecovery !== 'ready');
   const blocked = busy || storageBlocked || !!pending || archived || !state.selected;
   const selected =
     page.status === 'ready' && page.items.includes(page.selected) ? page.selected : null;

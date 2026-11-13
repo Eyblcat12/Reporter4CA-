@@ -21,6 +21,60 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "apps/backend")]
 
 
+def _cleanup_fixture(server, thread, listener, cleanups, fixture_type, artifacts):
+    error = None
+    drained = False
+    try:
+        if server is not None:
+            server.should_exit = True
+        if thread is not None:
+            thread.join(timeout=10)
+            if thread.is_alive():
+                import traceback
+
+                frame = sys._current_frames().get(thread.ident)
+                diagnostic = {
+                    "error_type": "ListenerDrainFailed",
+                    "active_requests": len(server.server_state.tasks),
+                    "connections": len(server.server_state.connections),
+                    "thread_functions": [item.name for item in traceback.extract_stack(frame)][-12:]
+                    if frame is not None
+                    else [],
+                }
+                (artifacts / "listener-drain-failure.json").write_text(
+                    json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8"
+                )
+                error = "ListenerDrainFailed"
+            elif server is not None:
+                drained = (
+                    not server.server_state.tasks
+                    and not server.server_state.connections
+                    and all(not item.is_serving() and not item.sockets for item in server.servers)
+                )
+                if not drained:
+                    error = "ListenerConnectionsNotDrained"
+    except Exception:
+        error = "ListenerCleanupFailed"
+    finally:
+        try:
+            if listener is not None:
+                listener.close()
+        except Exception:
+            error = "ListenerSocketCleanupFailed"
+        finally:
+            try:
+                if not cleanups.doCleanups():
+                    error = "FixtureCleanupFailed"
+            except Exception:
+                error = "FixtureCleanupFailed"
+            finally:
+                try:
+                    fixture_type.doClassCleanups()
+                except Exception:
+                    error = "FixtureClassCleanupFailed"
+    return error, drained
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ui-manifest", type=Path, required=True)
@@ -31,10 +85,13 @@ def main():
     parser.add_argument("--draft-view", action="store_true")
     parser.add_argument("--review-actions", action="store_true")
     parser.add_argument("--offline-vt", action="store_true")
+    parser.add_argument("--manual-draft", action="store_true")
     args = parser.parse_args()
+    if args.manual_draft and (args.offline_vt or args.draft_view or args.review_actions):
+        parser.error("--manual-draft is a separate browser journey")
     if args.offline_vt and (args.draft_view or args.review_actions):
         parser.error("--offline-vt is a separate browser journey")
-    args.draft_view = args.draft_view or args.review_actions or args.offline_vt
+    args.draft_view = args.draft_view or args.review_actions or args.offline_vt or args.manual_draft
     if (
         os.environ.get("ANALYSIS_TEST_DB_ACK") != "fixture-only"
         or os.environ.get("ANALYSIS_BOOTSTRAP_TLS_ACK") != "fixture-only"
@@ -48,6 +105,7 @@ def main():
     from core.malware_analysis.http_boundary.config import HTTPBoundaryConfig
     from core.malware_analysis.http_boundary.dependencies import (
         CaseCreationHTTPDependencies,
+        CitationSourceHTTPDependencies,
         EvidenceHTTPDependencies,
         ManualEvidenceHTTPDependencies,
         OfflineProviderHTTPDependencies,
@@ -92,6 +150,7 @@ def main():
         ROOT / "apps/frontend/scripts/verify-workspace-browser.mjs",
         ROOT / "tests/test_malware_analysis_bootstrap_connections_tls.py",
         ROOT / "tests/test_malware_analysis_evidence_discovery.py",
+        ROOT / "tests/test_malware_analysis_workspace_browser_cleanup.py",
     ]
 
     def pins():
@@ -132,6 +191,22 @@ def main():
                     ROOT / "tests/fixtures/malware_analysis/bootstrap_lanes.py",
                 ]
             )
+        if args.manual_draft:
+            from tests.test_malware_analysis_manual_draft_workspace import (
+                ManualDraftWorkspaceFixture,
+            )
+
+            fixture_type = ManualDraftWorkspaceFixture
+            browser_script = ROOT / "apps/frontend/scripts/verify-workspace-manual-draft.mjs"
+            pinned_paths.extend(
+                [
+                    ROOT / "tests/test_malware_analysis_manual_draft_workspace.py",
+                    ROOT / "tests/test_malware_analysis_offline_workspace.py",
+                    ROOT / "tests/test_malware_analysis_offline_vt.py",
+                    ROOT / "tests/test_malware_analysis_review_actions_workspace.py",
+                    ROOT / "tests/fixtures/malware_analysis/bootstrap_lanes.py",
+                ]
+            )
         pinned_paths.extend(
             [
                 browser_script,
@@ -154,11 +229,11 @@ def main():
             draft_holder.addCleanup = cleanups.addCleanup
             draft_holder.setUp()
             holder = draft_holder.h
-            if args.offline_vt:
+            if args.offline_vt or args.manual_draft:
                 seeded = asyncio.run(draft_holder.make_offline_case())
             else:
                 seeded = asyncio.run(draft_holder.make_draft())
-            if args.review_actions or args.offline_vt:
+            if args.review_actions or args.offline_vt or args.manual_draft:
                 reviewer_id, reviewer_subject = draft_holder.provision_reviewer(seeded["case"])
             if args.review_actions:
                 second = draft_holder.seed_draft(seeded["case"])
@@ -209,6 +284,9 @@ def main():
             offline_selection_dependencies=(
                 OfflineSelectionHTTPDependencies(evidence_store) if args.offline_vt else None
             ),
+            citation_source_dependencies=(
+                CitationSourceHTTPDependencies(evidence_store) if args.manual_draft else None
+            ),
             manual_bases_enabled=True,
             manual_capture_v2_enabled=True,
             evidence_dependencies=EvidenceHTTPDependencies(evidence_store),
@@ -219,7 +297,7 @@ def main():
                 holder.host.workspace_reader
             ),
         )
-        if args.draft_view and not (args.review_actions or args.offline_vt):
+        if args.draft_view and not (args.review_actions or args.offline_vt or args.manual_draft):
             original_app = app
             content_path = f"/cases/{seeded['case']['case_id']}/drafts/{seeded['draft'].draft_id}"
             content_reads = 0
@@ -238,7 +316,7 @@ def main():
                 await original_app(scope, receive, send)
 
             app = revoke_before_final_content
-        if args.review_actions or args.offline_vt:
+        if args.review_actions or args.offline_vt or args.manual_draft:
             original_app = app
             switched = quarantined = False
             reject_path = (
@@ -341,7 +419,7 @@ def main():
                 dependency_root=str(args.dependency_root),
                 artifacts=str(args.artifacts),
             )
-            if args.offline_vt:
+            if args.offline_vt or args.manual_draft:
                 data["expected"] = {
                     **{
                         key: seeded[key]
@@ -424,7 +502,9 @@ def main():
                 synthetic_local_https_certificate=True,
                 mvp_ready=False,
             )
-            if args.draft_view and not (args.review_actions or args.offline_vt):
+            if args.draft_view and not (
+                args.review_actions or args.offline_vt or args.manual_draft
+            ):
                 result.update(
                     actual_service_created_draft=True,
                     draft_count=holder.admin.execute(
@@ -482,7 +562,7 @@ def main():
                     actual_approval_snapshot_verified=True,
                     actual_metadata_rejection_after_quarantine=True,
                 )
-            if args.offline_vt:
+            if args.offline_vt or args.manual_draft:
                 from core.malware_analysis.domain import canonical_digest
                 from core.malware_analysis.domain.dispatch import load_any_snapshot
 
@@ -529,8 +609,10 @@ def main():
                 ):
                     raise RuntimeError("Actual offline snapshot lineage/literals refused")
                 result.update(
-                    actual_offline_drafts_and_retention_verified=True,
-                    actual_offline_snapshot_verified=True,
+                    actual_offline_drafts_and_retention_verified=bool(args.offline_vt),
+                    actual_offline_snapshot_verified=bool(args.offline_vt),
+                    actual_manual_drafts_and_retention_verified=bool(args.manual_draft),
+                    actual_manual_snapshot_verified=bool(args.manual_draft),
                     actual_independent_humans=True,
                 )
             if result["analysis_case_count"] != 1 or result["creation_origin_count"] != 1:
@@ -546,45 +628,13 @@ def main():
     except Exception as caught:
         error = type(caught).__name__
     finally:
-        if server is not None:
-            server.should_exit = True
-        if thread is not None:
-            thread.join(timeout=10)
-            if thread.is_alive():
-                import traceback
-
-                frame = sys._current_frames().get(thread.ident)
-                diagnostic = {
-                    "error_type": "ListenerDrainFailed",
-                    "active_requests": len(server.server_state.tasks),
-                    "connections": len(server.server_state.connections),
-                    "thread_functions": [item.name for item in traceback.extract_stack(frame)][-12:]
-                    if frame is not None
-                    else [],
-                }
-                (args.artifacts / "listener-drain-failure.json").write_text(
-                    json.dumps(diagnostic, indent=2) + "\n", encoding="utf-8"
-                )
-                error = "ListenerDrainFailed"
-            elif server is not None:
-                drained = (
-                    not server.server_state.tasks
-                    and not server.server_state.connections
-                    and all(
-                        not item.is_serving() and item._active_count == 0 for item in server.servers
-                    )
-                )
-                if not drained:
-                    error = "ListenerConnectionsNotDrained"
-                elif result is not None:
-                    result.update(
-                        listener_drained=True, listener_loop_profile="selector_fixture_only"
-                    )
-        if listener is not None:
-            listener.close()
-        if not cleanups.doCleanups():
-            error = "FixtureCleanupFailed"
-        fixture_type.doClassCleanups()
+        cleanup_error, drained = _cleanup_fixture(
+            server, thread, listener, cleanups, fixture_type, args.artifacts
+        )
+        if cleanup_error:
+            error = cleanup_error
+        elif result is not None and drained:
+            result.update(listener_drained=True, listener_loop_profile="selector_fixture_only")
         if fixture.InstalledBootstrapTLSPostgresTests.tearDown_exceptions:
             error = "FixtureClassCleanupFailed"
     if error:

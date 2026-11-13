@@ -361,6 +361,8 @@ function OfflineEditor({ controller, state, unit, evidence }) {
   const mutationBlocked =
     state.sending ||
     state.offlineRecovery !== 'ready' ||
+    !!state.authoringPending ||
+    (state.authoringRecovery != null && state.authoringRecovery !== 'ready') ||
     !!(state.pending || state.subjectPending || state.manualPending || state.reviewPending) ||
     [state.recovery, state.subjectRecovery, state.manualRecovery, state.reviewRecovery].some(
       (recovery) => recovery !== 'ready',
@@ -496,7 +498,7 @@ function OfflineEditor({ controller, state, unit, evidence }) {
             Reported sample match: {preview.expected_subject_match}. Provider results are context
             for your analysis.
           </p>
-          <ProviderContext key={preview.preview_digest} preview={preview} />
+          <ProviderContext key={'context:' + preview.preview_digest} preview={preview} />
           {!pending && editable && (
             <>
               <label>
@@ -546,7 +548,7 @@ function OfflineEditor({ controller, state, unit, evidence }) {
             </>
           )}
           <OccurrenceList
-            key={preview.preview_digest}
+            key={'occurrences:' + preview.preview_digest}
             observations={preview.typed_observations}
             selected={selected}
             update={update}

@@ -152,7 +152,10 @@ export function SubjectPanel({ controller, state }) {
   const pending = state.subjectPending;
   const archived = state.selected?.state === 'archived';
   const offlineBlocked =
-    !!state.offlinePending || (state.offlineRecovery != null && state.offlineRecovery !== 'ready');
+    !!state.authoringPending ||
+    (state.authoringRecovery != null && state.authoringRecovery !== 'ready') ||
+    !!state.offlinePending ||
+    (state.offlineRecovery != null && state.offlineRecovery !== 'ready');
   const blocked =
     offlineBlocked ||
     state.auth !== 'ready' ||
