@@ -7,6 +7,75 @@ unexpected native origins as an OPEN environment gate, never a malware verdict.
 import json
 import sys
 
+EMBED_315_PROFILE = "cpython3152-embed-win-amd64-v1"
+_EMBED_315_TREE_SHA256 = "8a1c9391075813fb5f1bfa84c0fb4575ca8e233cb51a0b6b2ae035dc001a9f2d"
+_EMBED_315_FILE_COUNT = 39
+_EMBED_315_MAX_FILE_BYTES = 16 * 1024 * 1024
+
+
+def _require_embedded_tree(runtime):
+    import hashlib
+    import os
+    import stat
+
+    rows = []
+
+    with os.scandir(runtime) as entries:
+        for entry in entries:
+            _require(len(rows) < _EMBED_315_FILE_COUNT, "PAIRED_RUNTIME_EMBEDDED_TREE_INVALID")
+            # DirEntry.stat() omits link count and file identity on Windows.
+            info = os.lstat(entry.path)
+            _require(
+                stat.S_ISREG(info.st_mode)
+                and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                and info.st_nlink == 1
+                and 0 < info.st_size <= _EMBED_315_MAX_FILE_BYTES,
+                "PAIRED_RUNTIME_EMBEDDED_TREE_INVALID",
+            )
+            with open(entry.path, "rb") as stream:
+                opened = os.fstat(stream.fileno())
+                _require(
+                    (opened.st_dev, opened.st_ino, opened.st_size, opened.st_nlink)
+                    == (info.st_dev, info.st_ino, info.st_size, info.st_nlink),
+                    "PAIRED_RUNTIME_EMBEDDED_TREE_INVALID",
+                )
+                raw = stream.read(_EMBED_315_MAX_FILE_BYTES + 1)
+            _require(len(raw) == info.st_size, "PAIRED_RUNTIME_EMBEDDED_TREE_INVALID")
+            rows.append((entry.name, len(raw), hashlib.sha256(raw).hexdigest()))
+    manifest = json.dumps(sorted(rows), ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    _require(
+        len(rows) == _EMBED_315_FILE_COUNT
+        and hashlib.sha256(manifest).hexdigest() == _EMBED_315_TREE_SHA256,
+        "PAIRED_RUNTIME_EMBEDDED_TREE_INVALID",
+    )
+    return {row[0] for row in rows}
+
+
+def _is_frozen_stdlib_module(module):
+    import _imp
+    from importlib.machinery import FrozenImporter
+
+    spec = getattr(module, "__spec__", None)
+    return (
+        spec is not None
+        and sys.modules.get(spec.name) is module
+        and spec.origin == "frozen"
+        and spec.loader is FrozenImporter
+        and _imp.is_frozen(spec.name)
+    )
+
+
+def _stdlib_origin_inside_embedded_tree(origin, *, runtime, runtime_files, zip_members):
+    from pathlib import Path
+
+    path = Path(origin)
+    if not path.is_absolute() or not path.is_relative_to(runtime):
+        return False
+    parts = path.relative_to(runtime).parts
+    if len(parts) == 1:
+        return parts[0] in runtime_files and path.resolve(strict=True) == runtime / parts[0]
+    return len(parts) > 1 and parts[0] == "python315.zip" and "/".join(parts[1:]) in zip_members
+
 
 class RuntimeInspectionError(RuntimeError):
     pass
@@ -17,12 +86,16 @@ def _require(condition, code="PAIRED_RUNTIME_INSPECTION_FAILED"):
         raise RuntimeInspectionError(code)
 
 
-def inspect_current_runtime():
+def inspect_current_runtime(profile=None):
     import os
+
+    _require(profile in (None, EMBED_315_PROFILE), "PAIRED_RUNTIME_INSPECTION_PROFILE_INVALID")
+    embedded = profile == EMBED_315_PROFILE
+    expected_version = (3, 15, 2) if embedded else (3, 12, 16)
 
     _require(
         os.name == "nt"
-        and sys.version_info[:3] == (3, 12, 16)
+        and sys.version_info[:3] == expected_version
         and sys.flags.isolated
         and sys.flags.no_site
         and sys.flags.dont_write_bytecode
@@ -40,15 +113,41 @@ def inspect_current_runtime():
     runtime = Path(sys.executable).resolve(strict=True).parent
     _require(C.sizeof(C.c_void_p) == 8 and platform.machine().upper() == "AMD64")
     _require(Path(sys.base_prefix).resolve(strict=True) == runtime)
-    _require(not list((runtime / "Lib/site-packages").iterdir()))
+    if embedded:
+        from zipfile import ZipFile
+
+        _require(
+            sys.implementation.name == "cpython"
+            and sys.implementation.cache_tag == "cpython-315"
+            and sys._is_gil_enabled()
+            and unicodedata.unidata_version == "17.0.0"
+            and Path(sys.executable) == runtime / "python.exe"
+            and sys.path == [str(runtime / "python315.zip"), str(runtime)],
+            "PAIRED_RUNTIME_INSPECTION_PROFILE_INVALID",
+        )
+        runtime_files = _require_embedded_tree(runtime)
+        with ZipFile(runtime / "python315.zip") as stdlib_zip:
+            zip_members = {entry.filename for entry in stdlib_zip.infolist() if not entry.is_dir()}
+    else:
+        _require(not list((runtime / "Lib/site-packages").iterdir()))
     stdlib = []
+    frozen_stdlib = []
     for name, module in tuple(sys.modules.items()):
         if name == "__main__":
             continue
+        if embedded and _is_frozen_stdlib_module(module):
+            # FrozenImporter can set __file__ to an unshipped Lib source name.
+            frozen_stdlib.append(name)
+            continue
         origin = getattr(module, "__file__", None)
         if origin and not origin.startswith("<"):
-            path = Path(origin).resolve(strict=True)
-            _require(path.is_relative_to(runtime), "PAIRED_RUNTIME_STDLIB_ORIGIN_UNEXPECTED")
+            if embedded:
+                confined = _stdlib_origin_inside_embedded_tree(
+                    origin, runtime=runtime, runtime_files=runtime_files, zip_members=zip_members
+                )
+            else:
+                confined = Path(origin).resolve(strict=True).is_relative_to(runtime)
+            _require(confined, "PAIRED_RUNTIME_STDLIB_ORIGIN_UNEXPECTED")
             stdlib.append(name)
     kernel = C.WinDLL("kernel32", use_last_error=True)
     kernel.GetCurrentProcess.restype = W.HANDLE
@@ -73,12 +172,15 @@ def inspect_current_runtime():
     _require(kernel.K32EnumProcessModules(process, modules, C.sizeof(modules), C.byref(needed)))
     _require(needed.value % C.sizeof(W.HMODULE) == 0 and needed.value <= C.sizeof(modules))
     loaded, unexpected = [], []
+    runtime_dll = runtime / ("python315.dll" if embedded else "python312.dll")
+    exact_runtime_dll_loaded = False
     for handle in modules[: needed.value // C.sizeof(W.HMODULE)]:
         text = C.create_unicode_buffer(32768)
         length = kernel.K32GetModuleFileNameExW(process, handle, text, len(text))
         _require(0 < length < len(text))
         path = Path(text.value).resolve(strict=True)
         own = path.is_relative_to(runtime)
+        exact_runtime_dll_loaded |= path == runtime_dll
         expected = own or any(path.is_relative_to(base) for base in system_roots)
         if not expected:
             unexpected.append(str(path))
@@ -90,10 +192,17 @@ def inspect_current_runtime():
                 else ("WindowsSystem" if expected else "outside_required_origin_set"),
             )
         )
-    _require(
-        any(row["name"].lower() == "python312.dll" and row["origin"] == "runtime" for row in loaded)
-    )
-    return dict(
+    if embedded:
+        _require(exact_runtime_dll_loaded)
+        _require_embedded_tree(runtime)
+    else:
+        _require(
+            any(
+                row["name"].lower() == "python312.dll" and row["origin"] == "runtime"
+                for row in loaded
+            )
+        )
+    result = dict(
         contract_version="report-paired-runtime-inspection-v1",
         python_version=platform.python_version(),
         architecture=platform.machine(),
@@ -115,13 +224,27 @@ def inspect_current_runtime():
         service_installed=False,
         operator_ready=False,
     )
+    if embedded:
+        result.update(
+            contract_version="report-paired-runtime-inspection-v2",
+            profile_id=EMBED_315_PROFILE,
+            runtime_tree_sha256=_EMBED_315_TREE_SHA256,
+            stdlib_archive="python315.zip",
+            interpreter_cache_tag=sys.implementation.cache_tag,
+            standard_gil=True,
+            frozen_stdlib_module_count=len(frozen_stdlib),
+        )
+    return result
 
 
 def main(argv=None):
     try:
         args = sys.argv[1:] if argv is None else argv
-        _require(type(args) is list and not args, "PAIRED_RUNTIME_INSPECTION_ARGUMENTS_INVALID")
-        result = inspect_current_runtime()
+        _require(
+            type(args) is list and args in ([], ["--profile", EMBED_315_PROFILE]),
+            "PAIRED_RUNTIME_INSPECTION_ARGUMENTS_INVALID",
+        )
+        result = inspect_current_runtime(profile=args[1] if args else None)
         print(json.dumps(result, ensure_ascii=True, sort_keys=True, separators=(",", ":")))
         return 0 if result["native_module_origins_confined"] else 2
     except RuntimeInspectionError as error:
