@@ -683,3 +683,172 @@ describe('recorded drafts and explicit guarded reads', () => {
     expect(h.fetcher.mock.calls.some(([p]) => /submissions|decisions|export/.test(p))).toBe(false);
   });
 });
+
+function approvedFixture(n = 40, caseId = id(10), recordedStatus = 'active') {
+  const content = fixture(n, caseId).view.content;
+  content.analysis_revision = 9007199254740993n;
+  content.summary.text = `Approved narrative ${n}`;
+  const created_at = '2027-01-01T00:00:00.000000Z';
+  const body = {
+    ...content,
+    snapshot_id: id(n),
+    created_at: '2027-01-01T00:00:00Z',
+    review: {
+      approval_id: id(n + 100),
+      reviewer_id: id(6),
+      approved_at: '2027-01-01T00:00:00Z',
+      draft_digest: sha256(content),
+      evidence_set_digest: sha256([...content.citations].sort((a, b) => a.id.localeCompare(b.id))),
+      policy_version: 1,
+      contributor_principal_ids: [id(5)],
+    },
+  };
+  return {
+    body,
+    row: {
+      snapshot_id: body.snapshot_id,
+      analysis_unit_id: body.analysis_unit_id,
+      primary_sample_id: body.primary_sample_id,
+      schema_version: body.schema_version,
+      content_digest: sha256(body),
+      approval_id: body.review.approval_id,
+      approved_draft_id: id(n + 200),
+      analysis_revision_decimal: String(body.analysis_revision),
+      recorded_status: recordedStatus,
+      status_revision_decimal: '1',
+      created_at,
+    },
+  };
+}
+function approvedPage(items, next_after = null, case_id = id(10)) {
+  return {
+    contract_version: 'case-approved-analysis-index-page-v1',
+    scope: { workspace_id: workspace, customer_id: customer, case_id },
+    items,
+    next_after,
+  };
+}
+const approvedList = (caseId = id(10)) => `/cases/${caseId}/reporting/approved-analyses?limit=25`;
+const approvedDetail = (f, caseId = id(10)) =>
+  `/cases/${caseId}/reporting/approved-analyses/${f.row.snapshot_id}?content_digest=${f.row.content_digest}`;
+const approvedRow = (h, index = 0) => h.controller.getSnapshot().approvedAnalyses.items[index];
+const approvedState = (h) => h.controller.getSnapshot().approvedAnalysisDetail;
+
+describe('approved analyses in the report workspace', () => {
+  it('opens only a listed active snapshot by exact digest and reads no alternate revision', async () => {
+    const h = harness(),
+      active = approvedFixture(),
+      revoked = approvedFixture(41, id(10), 'revoked');
+    h.handle((p) => {
+      if (p === approvedList()) return response(approvedPage([active.row, revoked.row]));
+      if (p === approvedDetail(active)) return response(null, 200, exactJSON(active.body));
+      return undefined;
+    });
+    await selected(h);
+    expect(h.fetcher.mock.calls.some(([p]) => p.includes('/reporting/'))).toBe(false);
+    await h.controller.refreshApprovedAnalyses();
+    expect(approvedState(h).status).toBe('idle');
+    await h.controller.openApprovedAnalysis(revoked.row);
+    await h.controller.openApprovedAnalysis(approvedRow(h, 1));
+    await h.controller.openApprovedAnalysis({ ...approvedRow(h) });
+    expect(h.fetcher.mock.calls.filter(([p]) => p.includes('content_digest='))).toHaveLength(0);
+    await h.controller.openApprovedAnalysis(approvedRow(h));
+    expect(approvedState(h)).toMatchObject({
+      status: 'ready',
+      value: {
+        snapshot_id: active.row.snapshot_id,
+        content_digest: active.row.content_digest,
+        content: {
+          analysis_revision: '9007199254740993',
+          summary: { text: 'Approved narrative 40' },
+        },
+      },
+    });
+    expect(
+      h.fetcher.mock.calls.filter(([p]) => p.includes('content_digest=')).map(([p]) => p),
+    ).toEqual([approvedDetail(active)]);
+    expect(h.fetcher.mock.calls.every(([, init]) => init.method === 'GET')).toBe(true);
+    expect(h.storage.setItem).not.toHaveBeenCalled();
+    expect(h.data.size).toBe(0);
+  });
+
+  it('clears content on paging and refuses a server page that does not advance', async () => {
+    const h = harness(),
+      f = approvedFixture();
+    const first = Array.from({ length: 25 }, (_, i) => approvedFixture(16 + i).row);
+    h.handle((p) => {
+      if (p === approvedList()) return response(approvedPage(first, f.row.snapshot_id));
+      if (p.startsWith(approvedList() + '&after=')) return response(approvedPage([f.row]));
+      if (p === approvedDetail(f)) return response(null, 200, exactJSON(f.body));
+      return undefined;
+    });
+    await selected(h);
+    await h.controller.refreshApprovedAnalyses();
+    await h.controller.openApprovedAnalysis(approvedRow(h, 24));
+    expect(approvedState(h).status).toBe('ready');
+    const move = h.controller.nextApprovedAnalyses();
+    expect(approvedState(h).value).toBeNull();
+    await move;
+    expect(h.controller.getSnapshot().approvedAnalyses.status).toBe('error');
+    await h.controller.previousApprovedAnalyses();
+    expect(h.controller.getSnapshot().approvedAnalyses.items).toHaveLength(25);
+    expect(h.controller.getSnapshot().approvedAnalyses.selected).toBeNull();
+  });
+
+  it.each([403, 404, 409, 503])(
+    'drops content after a %s refusal and keeps recorded metadata',
+    async (status) => {
+      const h = harness(),
+        f = approvedFixture();
+      let refused = false;
+      h.handle((p) => {
+        if (p === approvedList()) return response(approvedPage([f.row]));
+        if (p === approvedDetail(f))
+          return refused
+            ? response({ error: 'PRIVATE_SERVER_TEXT' }, status)
+            : response(null, 200, exactJSON(f.body));
+        return undefined;
+      });
+      await selected(h);
+      await h.controller.refreshApprovedAnalyses();
+      const row = approvedRow(h);
+      await h.controller.openApprovedAnalysis(row);
+      expect(approvedState(h).status).toBe('ready');
+      refused = true;
+      await h.controller.openApprovedAnalysis(row);
+      expect(approvedState(h).value).toBeNull();
+      expect(approvedState(h).status).toBe(
+        status === 409 ? 'conflict' : status === 503 ? 'error' : 'unavailable',
+      );
+      expect(approvedState(h).error).not.toContain('PRIVATE_SERVER_TEXT');
+      expect(approvedRow(h)).toBe(row);
+    },
+  );
+
+  it.each(['close', 'case', 'logout', 'dispose'])(
+    'ignores an in-flight detail after %s',
+    async (change) => {
+      const h = harness(),
+        f = approvedFixture(),
+        delayed = deferred();
+      h.handle((p) => {
+        if (p === approvedList()) return response(approvedPage([f.row]));
+        if (p === approvedDetail(f)) return delayed.promise;
+        return undefined;
+      });
+      await selected(h);
+      await h.controller.refreshApprovedAnalyses();
+      const pending = h.controller.openApprovedAnalysis(approvedRow(h));
+      expect(approvedState(h).status).toBe('loading');
+      if (change === 'close') h.controller.closeApprovedAnalysis();
+      if (change === 'case') await h.controller.select(h.controller.getSnapshot().cases.items[1]);
+      if (change === 'logout') await h.controller.logout();
+      if (change === 'dispose') h.controller.dispose();
+      delayed.resolve(response(null, 200, exactJSON(f.body)));
+      await pending;
+      expect(approvedState(h).value).toBeNull();
+      expect(approvedState(h).status).toBe('idle');
+      expect(h.controller.getSnapshot().approvedAnalyses.selected).toBeNull();
+    },
+  );
+});

@@ -350,7 +350,8 @@ footer {
 }
 
 /* Draft provenance contains nested field groups; keep their text readable at reflow. */
-.draft-panel table {
+.draft-panel table,
+.approved-analysis-panel table {
   min-width: 700px;
 }
 .draft-panel ol {

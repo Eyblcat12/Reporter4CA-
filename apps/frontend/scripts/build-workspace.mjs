@@ -38,6 +38,8 @@ const sourcePaths = [
     'OfflineVtPanel.jsx',
     'draft-authoring-protocol.js',
     'ManualDraftPanel.jsx',
+    'report-protocol.js',
+    'ApprovedAnalysisPanel.jsx',
   ].map((name) => `src/features/case-workspace/${name}`),
 ].sort();
 const inventory = async (base, names) =>

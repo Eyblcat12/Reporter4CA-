@@ -22,6 +22,7 @@ import {
 } from './subject-protocol.js';
 import { parseEvidencePage } from './evidence-protocol.js';
 import { parseDraftPage, parseDraftMetadata, parseDraftView } from './draft-protocol.js';
+import { parseApprovedAnalysisPage, parseApprovedAnalysisView } from './report-protocol.js';
 import {
   REVIEW_STORAGE_KEY,
   copyReviewInput,
@@ -74,6 +75,7 @@ const page = () => ({
 });
 const evidencePage = () => ({ ...page(), selected: null });
 const emptyDraftDetail = () => ({ status: 'idle', mode: null, value: null, error: '' });
+const emptyApprovedAnalysisDetail = () => ({ status: 'idle', value: null, error: '' });
 const emptyOfflinePreview = () => ({ status: 'idle', value: null, error: '' });
 const emptySubjects = () => ({
   samples: page(),
@@ -108,6 +110,8 @@ export function createWorkspaceController({
     evidence: evidencePage(),
     drafts: evidencePage(),
     draftDetail: emptyDraftDetail(),
+    approvedAnalyses: evidencePage(),
+    approvedAnalysisDetail: emptyApprovedAnalysisDetail(),
     manualBases: evidencePage(),
     manualReceipt: null,
     subjectPending: null,
@@ -143,6 +147,8 @@ export function createWorkspaceController({
       manualBases: 0,
       drafts: 0,
       draftDetail: 0,
+      approvedAnalyses: 0,
+      approvedAnalysisDetail: 0,
     },
     caseGeneration = 0,
     locked = false,
@@ -176,6 +182,12 @@ export function createWorkspaceController({
       next.authoringEpoch = state.authoringEpoch + 1;
     } else if (next.evidence.selected !== state.evidence.selected) {
       next.authoringSource = emptyOfflinePreview();
+    }
+    if (next.auth !== state.auth || next.selected !== state.selected) {
+      serial.approvedAnalyses++;
+      serial.approvedAnalysisDetail++;
+      next.approvedAnalyses = evidencePage();
+      next.approvedAnalysisDetail = emptyApprovedAnalysisDetail();
     }
     state = next;
     listeners.forEach((fn) => fn());
@@ -475,7 +487,7 @@ export function createWorkspaceController({
     }
   }
 
-  function draftReadCurrent(lane, epoch, caseEpoch, sequence) {
+  function caseReadCurrent(lane, epoch, caseEpoch, sequence) {
     return (
       epoch === generation &&
       caseEpoch === caseGeneration &&
@@ -508,12 +520,12 @@ export function createWorkspaceController({
         ),
         selectedScope,
       );
-      if (!draftReadCurrent('drafts', epoch, caseEpoch, sequence)) return;
+      if (!caseReadCurrent('drafts', epoch, caseEpoch, sequence)) return;
       if (after && value.items.some((row) => row.draft_id <= after))
         throw new Error('Invalid draft page.');
       emit({ drafts: { ...value, after, history, status: 'ready', error: '', selected: null } });
     } catch (error) {
-      if (!draftReadCurrent('drafts', epoch, caseEpoch, sequence)) return;
+      if (!caseReadCurrent('drafts', epoch, caseEpoch, sequence)) return;
       if (error.status === 401) expired();
       else
         emit({
@@ -563,14 +575,14 @@ export function createWorkspaceController({
         },
       );
       if (
-        !draftReadCurrent('draftDetail', epoch, caseEpoch, sequence) ||
+        !caseReadCurrent('draftDetail', epoch, caseEpoch, sequence) ||
         state.drafts.selected !== row
       )
         return;
       emit({ draftDetail: { status: 'ready', mode, value, error: '' } });
     } catch (error) {
       if (
-        !draftReadCurrent('draftDetail', epoch, caseEpoch, sequence) ||
+        !caseReadCurrent('draftDetail', epoch, caseEpoch, sequence) ||
         state.drafts.selected !== row
       )
         return;
@@ -593,6 +605,117 @@ export function createWorkspaceController({
                 : 'Unable to load the selected draft. Retry to check current access.',
           },
         });
+    }
+  }
+
+  async function loadApprovedAnalyses(after = null, history = []) {
+    if (checkExpiry() || !manualSessionCurrent() || !state.selected) return;
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      sequence = ++serial.approvedAnalyses,
+      selectedScope = {
+        workspace_id: state.context.workspace_id,
+        customer_id: state.selected.customer_id,
+        case_id: state.selected.case_id,
+      };
+    serial.approvedAnalysisDetail++;
+    emit({
+      approvedAnalyses: { ...evidencePage(), after, history, status: 'loading' },
+      approvedAnalysisDetail: emptyApprovedAnalysisDetail(),
+    });
+    try {
+      const path = `/cases/${selectedScope.case_id}/reporting/approved-analyses`;
+      const value = parseApprovedAnalysisPage(
+        await api(`${path}?limit=25${after ? `&after=${after}` : ''}`, { limit: 1048576 }),
+        selectedScope,
+      );
+      if (!caseReadCurrent('approvedAnalyses', epoch, caseEpoch, sequence)) return;
+      if (after && value.items.some((row) => row.snapshot_id <= after)) {
+        throw new Error('Invalid approved analyses page.');
+      }
+      emit({
+        approvedAnalyses: {
+          ...value,
+          after,
+          history,
+          status: 'ready',
+          error: '',
+          selected: null,
+        },
+      });
+    } catch (error) {
+      if (!caseReadCurrent('approvedAnalyses', epoch, caseEpoch, sequence)) return;
+      if (error.status === 401) {
+        expired();
+        return;
+      }
+      const unavailable = error.status === 403 || error.status === 404;
+      emit({
+        approvedAnalyses: {
+          ...evidencePage(),
+          after,
+          history,
+          status: unavailable ? 'unavailable' : 'error',
+          error: unavailable
+            ? 'Approved analyses are unavailable with your current case access.'
+            : 'Unable to load approved analyses. Refresh to try again.',
+        },
+      });
+    }
+  }
+
+  async function openApprovedAnalysis(row) {
+    if (
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      !state.selected ||
+      state.approvedAnalyses.status !== 'ready' ||
+      !state.approvedAnalyses.items.includes(row) ||
+      row.recorded_status !== 'active'
+    ) {
+      return;
+    }
+    const epoch = generation,
+      caseEpoch = caseGeneration,
+      sequence = ++serial.approvedAnalysisDetail,
+      selectedScope = {
+        workspace_id: state.context.workspace_id,
+        customer_id: state.selected.customer_id,
+        case_id: state.selected.case_id,
+      };
+    const isCurrent = () =>
+      caseReadCurrent('approvedAnalysisDetail', epoch, caseEpoch, sequence) &&
+      state.approvedAnalyses.selected === row;
+    emit({
+      approvedAnalyses: { ...state.approvedAnalyses, selected: row },
+      approvedAnalysisDetail: { ...emptyApprovedAnalysisDetail(), status: 'loading' },
+    });
+    try {
+      const path = `/cases/${selectedScope.case_id}/reporting/approved-analyses/${row.snapshot_id}`;
+      const value = await api(`${path}?content_digest=${row.content_digest}`, {
+        limit: 3 * 1024 * 1024,
+        responseParser: (raw) => parseApprovedAnalysisView(raw, selectedScope, row),
+      });
+      if (isCurrent()) emit({ approvedAnalysisDetail: { status: 'ready', value, error: '' } });
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (error.status === 401) {
+        expired();
+        return;
+      }
+      const status =
+        error.status === 409
+          ? 'conflict'
+          : error.status === 403 || error.status === 404
+            ? 'unavailable'
+            : 'error';
+      const message = {
+        conflict: 'The selected analysis no longer matches its recorded digest. Refresh the list.',
+        unavailable:
+          'The selected analysis is unavailable with your current case or source access.',
+        error: 'Unable to open the selected analysis. Retry to check current access.',
+      };
+      emit({ approvedAnalysisDetail: { status, value: null, error: message[status] } });
     }
   }
 
@@ -2310,6 +2433,28 @@ export function createWorkspaceController({
           error: 'Recovery could not be removed. Recheck storage to finish discard.',
         });
       }
+    },
+    refreshApprovedAnalyses() {
+      const page = state.approvedAnalyses;
+      return loadApprovedAnalyses(page.after, page.history);
+    },
+    nextApprovedAnalyses() {
+      const page = state.approvedAnalyses;
+      if (page.status === 'ready' && page.next_after)
+        return loadApprovedAnalyses(page.next_after, [...page.history, page.after].slice(-1000));
+    },
+    previousApprovedAnalyses() {
+      const page = state.approvedAnalyses;
+      if (['ready', 'error', 'unavailable'].includes(page.status) && page.history.length)
+        return loadApprovedAnalyses(page.history.at(-1), page.history.slice(0, -1));
+    },
+    openApprovedAnalysis,
+    closeApprovedAnalysis() {
+      serial.approvedAnalysisDetail++;
+      emit({
+        approvedAnalyses: { ...state.approvedAnalyses, selected: null },
+        approvedAnalysisDetail: emptyApprovedAnalysisDetail(),
+      });
     },
     refreshDrafts() {
       return loadDrafts(state.drafts.after, state.drafts.history);

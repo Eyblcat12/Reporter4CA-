@@ -757,6 +757,113 @@ export async function parseDraftView(raw, scope, selectedRow) {
   return result;
 }
 
+// Closed case-level approved snapshot metadata, with no implied content authority.
+export function parseApprovedSnapshotPage(value, scope) {
+  shape(value, ['contract_version', 'scope', 'items', 'next_after']);
+  shape(value.scope, ['workspace_id', 'customer_id', 'case_id']);
+  scopeMatch(value.scope, scope);
+  need(value.contract_version === 'case-approved-analysis-index-page-v1');
+  array(
+    value.items,
+    (row) => {
+      shape(row, [
+        'snapshot_id',
+        'analysis_unit_id',
+        'primary_sample_id',
+        'schema_version',
+        'content_digest',
+        'approval_id',
+        'approved_draft_id',
+        'analysis_revision_decimal',
+        'recorded_status',
+        'status_revision_decimal',
+        'created_at',
+      ]);
+      need(
+        uuid(row.snapshot_id) &&
+          uuid(row.analysis_unit_id) &&
+          nullable(row.primary_sample_id, uuid) &&
+          ['1.0', '1.1'].includes(row.schema_version) &&
+          digest(row.content_digest) &&
+          uuid(row.approval_id) &&
+          uuid(row.approved_draft_id) &&
+          decimal(row.analysis_revision_decimal, true) &&
+          ['active', 'restricted', 'revoked'].includes(row.recorded_status) &&
+          decimal(row.status_revision_decimal, true) &&
+          utc(row.created_at) &&
+          /\.\d{6}Z$/.test(row.created_at),
+      );
+    },
+    0,
+    25,
+  );
+  const ids = value.items.map((item) => item.snapshot_id);
+  need(ids.every((id, i) => i === 0 || ids[i - 1] < id));
+  need(
+    value.next_after === null ||
+      (uuid(value.next_after) && ids.length > 0 && value.next_after === ids.at(-1)),
+  );
+  need(byteSize(JSON.stringify(value)) <= 1024 * 1024);
+  return display(value);
+}
+
+// Fixed read-only approved snapshot codec; integer tokens never pass through Number.
+export async function parseApprovedSnapshotContent(raw, scope, selected) {
+  const value = rawDraftJSON(raw);
+  need(value && typeof value === 'object' && !Array.isArray(value));
+  const { snapshot_id, created_at, review, ...content } = value;
+  need(snapshot_id === selected.snapshot_id && utc(created_at) && utc(review?.approved_at));
+  const timeKey = (v) =>
+    v.replace(/(?:\.(\d{1,6}))?Z$/, (_, f = '') => '.' + f.padEnd(6, '0') + 'Z');
+  need(
+    timeKey(created_at) === timeKey(selected.created_at) &&
+      timeKey(created_at) === timeKey(review.approved_at),
+  );
+  shape(review, [
+    'approval_id',
+    'reviewer_id',
+    'approved_at',
+    'draft_digest',
+    'evidence_set_digest',
+    'policy_version',
+    'contributor_principal_ids',
+  ]);
+  need(
+    uuid(review.approval_id) &&
+      review.approval_id === selected.approval_id &&
+      uuid(review.reviewer_id) &&
+      digest(review.draft_digest) &&
+      digest(review.evidence_set_digest),
+  );
+  integer(review.policy_version, true);
+  array(review.contributor_principal_ids, uuid, 1);
+  unique(review.contributor_principal_ids);
+  need(!review.contributor_principal_ids.includes(review.reviewer_id));
+  need(
+    content.schema_version === selected.schema_version &&
+      content.primary_sample_id === selected.primary_sample_id,
+  );
+  const pending = [];
+  validateContent(content, scope, selected, pending);
+  const hash = async (item) => sha256(new TextEncoder().encode(canonical(item)));
+  need((await hash(value)) === selected.content_digest);
+  need((await hash(content)) === review.draft_digest);
+  const evidence = [...content.citations].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  need((await hash(evidence)) === review.evidence_set_digest);
+  const capsules = new WeakMap();
+  for (const entry of pending) {
+    need((await sha256(entry.bytes)) === entry.value.sha256);
+    capsules.set(entry.value, entry.decoded);
+  }
+  return Object.freeze({
+    snapshot_id,
+    content_digest: selected.content_digest,
+    created_at,
+    review: display(review),
+    content: display(content, capsules),
+  });
+}
+
 const MANUAL_FIELDS = [
   'language',
   'summary',

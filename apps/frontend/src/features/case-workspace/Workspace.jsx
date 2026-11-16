@@ -7,6 +7,7 @@ import { DraftPanel } from './DraftPanel.jsx';
 import { ReviewActions } from './ReviewActions.jsx';
 import { OfflineVtPanel } from './OfflineVtPanel.jsx';
 import { ManualDraftPanel } from './ManualDraftPanel.jsx';
+import { ApprovedAnalysisPanel } from './ApprovedAnalysisPanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -367,6 +368,13 @@ function WorkspaceView({ controller, state }) {
                 controller={controller}
                 state={state}
               />
+              {state.selected && (
+                <ApprovedAnalysisPanel
+                  key={`approved:${state.session?.principal_id}:${state.selected.case_id}`}
+                  controller={controller}
+                  state={state}
+                />
+              )}
             </div>
             <aside className="panel" aria-labelledby="create-heading">
               <h2 id="create-heading">Tạo case mới</h2>
