@@ -1442,6 +1442,7 @@ export function readDraftSaveReceipt(raw, pins) {
 
 // Internal primitives shared by the closed report-context codec.
 export const reportContextCodec = Object.freeze({
+  scalar,
   raw: rawDraftJSON,
   canonical,
   integer,

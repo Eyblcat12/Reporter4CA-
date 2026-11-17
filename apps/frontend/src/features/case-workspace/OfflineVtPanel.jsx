@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { reportContextRecoveryBlocks } from './protocol.js';
+import { reportWorkspaceRecoveryBlocks } from './protocol.js';
 
 const roles = {
   artifact: 'Artifact',
@@ -360,7 +360,7 @@ function OfflineEditor({ controller, state, unit, evidence }) {
   const selected = selection.digest === preview?.preview_digest ? selection.entries : emptyEntries;
   const baseReady = baseMode === 'initial' ? !!language : baseMode === 'append' && !!currentBase;
   const mutationBlocked =
-    reportContextRecoveryBlocks(state) ||
+    reportWorkspaceRecoveryBlocks(state) ||
     state.sending ||
     state.offlineRecovery !== 'ready' ||
     !!state.authoringPending ||

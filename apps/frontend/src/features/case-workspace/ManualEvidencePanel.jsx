@@ -1,5 +1,5 @@
 import React from 'react';
-import { reportContextRecoveryBlocks, strictJSON } from './protocol.js';
+import { reportWorkspaceRecoveryBlocks, strictJSON } from './protocol.js';
 import { manualImportBlockReason, parseManualPending } from './manual-protocol.js';
 
 const unknown = (value) => value ?? 'Unknown / not provided';
@@ -210,7 +210,7 @@ function ManualPanelView({ controller, state }) {
     !!state.offlinePending ||
     !!state.authoringPending;
   const storageBlocked =
-    reportContextRecoveryBlocks(state) ||
+    reportWorkspaceRecoveryBlocks(state) ||
     state.recovery !== 'ready' ||
     state.subjectRecovery !== 'ready' ||
     state.manualRecovery !== 'ready' ||

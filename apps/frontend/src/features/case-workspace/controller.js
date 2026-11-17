@@ -35,6 +35,17 @@ import {
   parseReportContextReceipt,
 } from './report-context-protocol.js';
 import {
+  REPORT_ASSOCIATION_STORAGE_KEY,
+  parseReportAssociationPage,
+  reportAssociationDetailPath,
+  parseReportAssociationDetail,
+  parseReportAssociationPending,
+  prepareReportAssociation,
+  rebuildReportAssociation,
+  reportAssociationMutationPath,
+  parseReportAssociationReceipt,
+} from './report-association-protocol.js';
+import {
   REVIEW_STORAGE_KEY,
   copyReviewInput,
   prepareReviewAction,
@@ -130,6 +141,11 @@ export function createWorkspaceController({
     reportContextRecovery: 'unknown',
     reportContextReceipt: null,
     reportContextEpoch: 0,
+    reportAssociations: evidencePage(),
+    reportAssociationDetail: emptyApprovedAnalysisDetail(),
+    reportAssociationPending: null,
+    reportAssociationRecovery: 'unknown',
+    reportAssociationReceipt: null,
     manualBases: evidencePage(),
     manualReceipt: null,
     subjectPending: null,
@@ -170,6 +186,8 @@ export function createWorkspaceController({
       reportContexts: 0,
       reportContextDetail: 0,
       reportContextComparison: 0,
+      reportAssociations: 0,
+      reportAssociationDetail: 0,
     },
     caseGeneration = 0,
     locked = false,
@@ -181,7 +199,8 @@ export function createWorkspaceController({
     reviewDiscardRequired = false,
     offlineDiscardRequired = false,
     authoringDiscardRequired = false,
-    reportContextDiscardRequired = false;
+    reportContextDiscardRequired = false,
+    reportAssociationDiscardRequired = false;
   const emit = (patch) => {
     const next = { ...state, ...patch };
     if (
@@ -219,7 +238,10 @@ export function createWorkspaceController({
       next.approvedAnalysisDetail !== state.approvedAnalysisDetail
     ) {
       serial.reportContexts++;
-      Object.assign(next, clearReportContextDetails(), {
+      serial.reportAssociations++;
+      Object.assign(next, clearReportContextDetails(), resetReportAssociationDetail(), {
+        reportAssociations: evidencePage(),
+        reportAssociationReceipt: null,
         reportContexts: evidencePage(),
         reportContextReceipt: null,
       });
@@ -244,7 +266,9 @@ export function createWorkspaceController({
     storage.removeItem(DRAFT_SAVE_STORAGE_KEY);
     storage.removeItem(REVIEW_STORAGE_KEY);
     storage.removeItem(REPORT_CONTEXT_STORAGE_KEY);
+    storage.removeItem(REPORT_ASSOCIATION_STORAGE_KEY);
     if (
+      storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== null ||
       storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null ||
       storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null ||
       storage.getItem(OFFLINE_STORAGE_KEY) !== null ||
@@ -1041,8 +1065,9 @@ export function createWorkspaceController({
     return false;
   }
 
-  function reportContextOtherLanesReady() {
+  function reportContextOtherLanesReady({ association = true } = {}) {
     return (
+      (!association || reportAssociationLaneClear()) &&
       !clearRecoveryRequired &&
       !subjectDiscardRequired &&
       !manualDiscardRequired &&
@@ -1204,6 +1229,429 @@ export function createWorkspaceController({
               ? 'Report context save is unavailable with current case access.'
               : 'Report context was not confirmed. Check the original inputs and recovery before retrying.',
         message: state.reportContextPending
+          ? 'The original command is retained. Only explicit exact replay or discard is available.'
+          : '',
+      });
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
+  function resetReportAssociationDetail() {
+    serial.reportAssociationDetail++;
+    return { reportAssociationDetail: emptyApprovedAnalysisDetail() };
+  }
+
+  function associationMatchesSnapshot(row, target) {
+    return (
+      row?.snapshot_id === target.scope.snapshot_id &&
+      row?.snapshot_content_digest === target.scope.snapshot_content_digest
+    );
+  }
+
+  async function loadReportAssociations(after = null, history = []) {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const target = reportContextTarget();
+    if (!target) return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const sequence = ++serial.reportAssociations;
+    const current = () =>
+      reportContextCurrent(target, epoch, caseEpoch) && sequence === serial.reportAssociations;
+    emit({
+      ...resetReportAssociationDetail(),
+      reportAssociations: { ...evidencePage(), after, history, status: 'loading' },
+    });
+    if (!current()) return;
+    try {
+      const value = parseReportAssociationPage(
+        await api(
+          `/cases/${target.scope.case_id}/reporting/association-proposals?limit=25${after ? `&after=${after}` : ''}`,
+          { limit: 1048576 },
+        ),
+        target.scope,
+      );
+      if (!current()) return;
+      if (after && value.items.some((row) => row.proposal_id <= after))
+        throw new Error('Invalid association order.');
+      emit({
+        reportAssociations: {
+          ...value,
+          items: value.items.filter((row) => associationMatchesSnapshot(row, target)),
+          after,
+          history,
+          selected: null,
+          status: 'ready',
+          error: '',
+        },
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        reportAssociations: {
+          ...evidencePage(),
+          after,
+          history,
+          ...reportAssociationReadError(error, 'association proposals'),
+        },
+      });
+    }
+  }
+
+  function reportAssociationReadError(error, label) {
+    const status =
+      error.status === 409
+        ? 'conflict'
+        : [403, 404].includes(error.status)
+          ? 'unavailable'
+          : 'error';
+    return {
+      status,
+      error:
+        status === 'conflict'
+          ? 'The association no longer matches its original pins. Refresh and review it again.'
+          : status === 'unavailable'
+            ? 'The selected association is unavailable with current case or source access.'
+            : `Unable to load ${label}. Retry to check current access.`,
+    };
+  }
+
+  function sameProposalPins(left, right) {
+    return (
+      !!left &&
+      !!right &&
+      left.proposal_id === right.proposal_id &&
+      left.proposal_digest === right.proposal_digest &&
+      left.citation_set_digest === right.citation_set_digest
+    );
+  }
+
+  async function readReportAssociation(row) {
+    if (
+      locked ||
+      state.reportAssociations.status === 'loading' ||
+      checkExpiry() ||
+      !manualSessionCurrent()
+    )
+      return;
+    const target = reportContextTarget();
+    if (!target || !associationMatchesSnapshot(row, target)) return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const sequence = ++serial.reportAssociationDetail;
+    const current = () =>
+      reportContextCurrent(target, epoch, caseEpoch) && sequence === serial.reportAssociationDetail;
+    emit({
+      reportAssociations: { ...state.reportAssociations, selected: row },
+      reportAssociationDetail: { ...emptyApprovedAnalysisDetail(), status: 'loading' },
+    });
+    if (!current()) return;
+    try {
+      const value = await api(reportAssociationDetailPath(target.scope, row), {
+        limit: 3 * 1024 * 1024,
+        responseParser: (raw) => parseReportAssociationDetail(raw, target.scope, row),
+      });
+      if (current()) emit({ reportAssociationDetail: { status: 'ready', value, error: '' } });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        reportAssociationDetail: {
+          value: null,
+          ...reportAssociationReadError(error, 'the selected proposal'),
+        },
+      });
+    }
+  }
+
+  function restoreReportAssociation(authScope) {
+    let previous = null;
+    try {
+      if (state.reportAssociationPending)
+        previous = parseReportAssociationPending(
+          JSON.stringify(state.reportAssociationPending),
+          authScope,
+        );
+    } catch {
+      // A different HUMAN never inherits an original command.
+    }
+    try {
+      if (reportAssociationDiscardRequired) {
+        storage.removeItem(REPORT_ASSOCIATION_STORAGE_KEY);
+        if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== null)
+          throw new Error('Removal failed.');
+        reportAssociationDiscardRequired = false;
+        previous = null;
+      }
+      const raw = storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY);
+      let pending = previous;
+      if (raw !== null) {
+        try {
+          pending = parseReportAssociationPending(raw, authScope);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(pending))
+            throw new Error('Recovery changed.');
+        } catch {
+          if (previous)
+            return { reportAssociationPending: previous, reportAssociationRecovery: 'unavailable' };
+          storage.removeItem(REPORT_ASSOCIATION_STORAGE_KEY);
+          if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== null)
+            throw new Error('Removal failed.');
+          pending = null;
+        }
+      }
+      if (pending && raw !== JSON.stringify(pending)) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(REPORT_ASSOCIATION_STORAGE_KEY, saved);
+        if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== saved)
+          throw new Error('Readback failed.');
+      }
+      return { reportAssociationPending: pending, reportAssociationRecovery: 'ready' };
+    } catch {
+      return { reportAssociationPending: previous, reportAssociationRecovery: 'unavailable' };
+    }
+  }
+
+  function reportAssociationLaneClear() {
+    if (
+      state.reportAssociationPending ||
+      state.reportAssociationRecovery !== 'ready' ||
+      reportAssociationDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return false;
+    try {
+      if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) === null) return true;
+      emit({
+        ...restoreReportAssociation(scope()),
+        error: 'Resolve the saved association command before sending another command.',
+      });
+    } catch {
+      emit({
+        reportAssociationRecovery: 'unavailable',
+        error: 'Recheck association recovery before continuing.',
+      });
+    }
+    return false;
+  }
+
+  function reportAssociationOtherLanesReady() {
+    return reportContextOtherLanesReady({ association: false }) && reportContextLaneClear();
+  }
+
+  function associationContextPins(pending) {
+    return {
+      report_context_id: pending.report_context_id,
+      revision_decimal: pending.context_revision_decimal,
+      context_digest: pending.context_digest,
+      authority_digest: pending.context_authority_digest,
+    };
+  }
+
+  function openReportAssociationRecovery() {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      state.reportAssociationRecovery !== 'ready'
+    )
+      return;
+    const target = reportContextTarget();
+    if (!target || !state.reportAssociationPending) return;
+    try {
+      const pending = parseReportAssociationPending(
+        JSON.stringify(state.reportAssociationPending),
+        target.scope,
+      );
+      if (pending.operation === 'propose') {
+        const pins = associationContextPins(pending);
+        // Keep the original historical revision as an explicit guarded selection.
+        return readReportContext(pins, { row: pins });
+      }
+      return readReportAssociation(pending);
+    } catch {
+      emit({
+        error: 'Select the original case and approved analysis before opening recovery.',
+        message: '',
+      });
+    }
+  }
+
+  async function sendReportAssociation(operation, input) {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      state.reportAssociationRecovery !== 'ready' ||
+      reportAssociationDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return;
+    const snapshotTarget = reportContextTarget();
+    if (!snapshotTarget) return;
+    const replay = operation === 'replay';
+    let pending = state.reportAssociationPending;
+    if (replay !== !!pending || (!replay && !reportAssociationLaneClear())) return;
+    const kind = replay ? pending.operation : operation;
+    const contextDetail = state.reportContextDetail;
+    const contextList = state.reportContexts;
+    const proposalDetail = state.reportAssociationDetail;
+    const selectedProposal = state.reportAssociations.selected;
+    const context = contextDetail.status === 'ready' ? contextDetail.value : null;
+    const detail = proposalDetail.status === 'ready' ? proposalDetail.value : null;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const csrf = verifiedSessionCsrf;
+    const current = () => reportContextCurrent(snapshotTarget, epoch, caseEpoch);
+    const selectionCurrent = () =>
+      current() &&
+      (kind === 'propose'
+        ? state.reportContextDetail === contextDetail &&
+          (replay || state.reportContexts === contextList)
+        : state.reportAssociationDetail === proposalDetail &&
+          state.reportAssociations.selected === selectedProposal);
+    locked = true;
+    emit({
+      sending: true,
+      reportAssociationReceipt: null,
+      error: '',
+      message: 'Checking the report association…',
+    });
+    try {
+      if (!reportAssociationOtherLanesReady())
+        throw new Error('Resolve other saved commands before sending an association.');
+      if (replay)
+        pending = parseReportAssociationPending(JSON.stringify(pending), snapshotTarget.scope);
+      if (!replay && state.selected?.state === 'archived')
+        throw new Error('This case is archived.');
+      let target;
+      if (kind === 'propose') {
+        if (!context || !context.assets.some((asset) => asset.asset_id === input?.asset_id))
+          throw new Error('Open the exact asset context before proposing.');
+        if (
+          replay
+            ? !sameContextPins(context, associationContextPins(pending))
+            : context.revision_decimal !== context.current_revision_decimal ||
+              contextList.status !== 'ready' ||
+              !contextList.items.some((row) => sameContextPins(row, context))
+        )
+          throw new Error('Open the required exact context revision before proposing.');
+        target = { operation: kind, context, snapshot: snapshotTarget.snapshot };
+      } else {
+        if (
+          !detail ||
+          !sameProposalPins(detail.header, selectedProposal) ||
+          !associationMatchesSnapshot(detail.header, snapshotTarget) ||
+          (replay
+            ? !sameProposalPins(detail.header, pending)
+            : detail.header.recorded_status !== 'pending')
+        )
+          throw new Error('Open the exact proposal before deciding.');
+        target = { operation: kind, detail, snapshot: snapshotTarget.snapshot };
+      }
+      let body;
+      if (replay) {
+        if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== JSON.stringify(pending))
+          throw new Error('Original association recovery changed.');
+        body = await rebuildReportAssociation(
+          pending,
+          snapshotTarget.scope,
+          target,
+          input,
+          hashBytes,
+        );
+      } else {
+        const prepared = await prepareReportAssociation(
+          snapshotTarget.scope,
+          target,
+          input,
+          randomUUID,
+          hashBytes,
+        );
+        if (!selectionCurrent()) return;
+        if (
+          !reportAssociationOtherLanesReady() ||
+          storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== null
+        )
+          throw new Error('Recovery changed while preparing the report association.');
+        pending = prepared.pending;
+        body = prepared.body;
+        const saved = JSON.stringify(pending);
+        emit({ reportAssociationPending: pending });
+        if (!selectionCurrent()) return;
+        storage.setItem(REPORT_ASSOCIATION_STORAGE_KEY, saved);
+        if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== saved)
+          throw new Error('Recovery readback failed.');
+      }
+      if (!selectionCurrent()) return;
+      if (
+        !reportAssociationOtherLanesReady() ||
+        storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== JSON.stringify(pending)
+      )
+        throw new Error('Recovery changed before sending the report association.');
+      const receipt = await api(reportAssociationMutationPath(pending), {
+        method: 'POST',
+        body,
+        limit: 3 * 1024 * 1024,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          'X-Request-ID': pending.request_id,
+          'Idempotency-Key': pending.idempotency_key,
+        },
+        responseParser: (raw) => parseReportAssociationReceipt(raw, pending, body, hashBytes),
+      });
+      if (
+        replay &&
+        kind === 'decision' &&
+        detail.header.recorded_decision !== 'pending' &&
+        (receipt.association_decision_id !== detail.header.association_decision_id ||
+          receipt.decision !== detail.header.recorded_decision)
+      )
+        throw new Error('The replay receipt does not match the recorded association decision.');
+      if (!selectionCurrent()) return;
+      if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== JSON.stringify(pending))
+        throw new Error('The receipt arrived but original recovery changed.');
+      storage.removeItem(REPORT_ASSOCIATION_STORAGE_KEY);
+      if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== null)
+        throw new Error('The receipt arrived but recovery could not be removed.');
+      serial.reportAssociations++;
+      emit({
+        ...resetReportAssociationDetail(),
+        reportAssociations: evidencePage(),
+        reportAssociationPending: null,
+        reportAssociationRecovery: 'ready',
+        reportAssociationReceipt: receipt,
+        error: '',
+        message:
+          kind === 'propose'
+            ? 'Report association proposal recorded. Refresh proposals to review its current state.'
+            : 'Report association decision confirmed. Refresh proposals to verify its current state.',
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      let recovery = state.reportAssociationRecovery;
+      try {
+        if (
+          storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !==
+          (pending ? JSON.stringify(pending) : null)
+        )
+          recovery = 'unavailable';
+      } catch {
+        recovery = 'unavailable';
+      }
+      emit({
+        ...([403, 404].includes(error.status) ? resetReportAssociationDetail() : {}),
+        reportAssociationRecovery: recovery,
+        error:
+          error.status === 409
+            ? 'Association conflict. Keep the original command and review its exact targets.'
+            : [403, 404].includes(error.status)
+              ? 'The association is unavailable with current case or source access.'
+              : 'The association was not confirmed. Check the exact inputs and recovery before retrying.',
+        message: state.reportAssociationPending
           ? 'The original command is retained. Only explicit exact replay or discard is available.'
           : '',
       });
@@ -1497,6 +1945,7 @@ export function createWorkspaceController({
   }
   function reviewOtherLanesReady() {
     return (
+      reportAssociationLaneClear() &&
       reportContextLaneClear() &&
       !state.pending &&
       !state.subjectPending &&
@@ -1749,7 +2198,7 @@ export function createWorkspaceController({
   }
 
   function authoringLaneClear() {
-    if (!reportContextLaneClear()) return false;
+    if (!reportAssociationLaneClear() || !reportContextLaneClear()) return false;
     if (
       state.authoringPending ||
       state.authoringRecovery !== 'ready' ||
@@ -2589,6 +3038,9 @@ export function createWorkspaceController({
       const contextRecovered = clearRecoveryRequired
         ? { reportContextPending: null, reportContextRecovery: 'unavailable' }
         : restoreReportContext(selectedScope);
+      const associationRecovered = clearRecoveryRequired
+        ? { reportAssociationPending: null, reportAssociationRecovery: 'unavailable' }
+        : restoreReportAssociation(selectedScope);
       emit({
         context,
         session,
@@ -2600,6 +3052,7 @@ export function createWorkspaceController({
         ...offlineRecovered,
         ...reviewRecovered,
         ...contextRecovered,
+        ...associationRecovered,
         auth: 'ready',
         message,
         error: '',
@@ -2934,6 +3387,80 @@ export function createWorkspaceController({
         });
       }
     },
+    refreshReportAssociations() {
+      const associationPage = state.reportAssociations;
+      return loadReportAssociations(associationPage.after, associationPage.history);
+    },
+    nextReportAssociations() {
+      const associationPage = state.reportAssociations;
+      if (associationPage.status === 'ready' && associationPage.next_after)
+        return loadReportAssociations(
+          associationPage.next_after,
+          [...associationPage.history, associationPage.after].slice(-1000),
+        );
+    },
+    previousReportAssociations() {
+      const associationPage = state.reportAssociations;
+      if (
+        ['ready', 'error', 'unavailable'].includes(associationPage.status) &&
+        associationPage.history.length
+      )
+        return loadReportAssociations(
+          associationPage.history.at(-1),
+          associationPage.history.slice(0, -1),
+        );
+    },
+    openReportAssociation(row) {
+      if (
+        state.reportAssociations.status === 'ready' &&
+        state.reportAssociations.items.includes(row)
+      )
+        return readReportAssociation(row);
+    },
+    closeReportAssociation() {
+      if (locked) return;
+      emit({
+        ...resetReportAssociationDetail(),
+        reportAssociations: { ...state.reportAssociations, selected: null },
+      });
+    },
+    openReportAssociationRecovery,
+    proposeReportAssociation(input) {
+      return sendReportAssociation('propose', input);
+    },
+    decideReportAssociation(input) {
+      return sendReportAssociation('decision', input);
+    },
+    replayReportAssociation(input) {
+      return sendReportAssociation('replay', input);
+    },
+    discardReportAssociation() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      reportAssociationDiscardRequired = true;
+      try {
+        storage.removeItem(REPORT_ASSOCIATION_STORAGE_KEY);
+        if (storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== null)
+          throw new Error('Removal failed.');
+        reportAssociationDiscardRequired = false;
+        emit({
+          reportAssociationPending: null,
+          reportAssociationRecovery: 'ready',
+          error: '',
+          message:
+            'Local association recovery discarded. Any committed action remains on the server.',
+        });
+      } catch {
+        emit({
+          reportAssociationRecovery: 'unavailable',
+          error: 'Recovery could not be removed. Recheck storage to finish discarding it.',
+        });
+      }
+    },
+    recheckReportAssociationStorage() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      if (clearRecoveryRequired) return connect();
+      emit({ ...restoreReportAssociation(scope()), error: '', message: '' });
+    },
     refreshReportContexts() {
       const contextPage = state.reportContexts;
       return loadReportContexts(contextPage.after, contextPage.history, true);
@@ -3266,6 +3793,8 @@ export function createWorkspaceController({
         reviewRecovery: 'unknown',
         reportContextPending: null,
         reportContextRecovery: 'unknown',
+        reportAssociationPending: null,
+        reportAssociationRecovery: 'unknown',
         pending: null,
         recovery: 'unknown',
         message: '',

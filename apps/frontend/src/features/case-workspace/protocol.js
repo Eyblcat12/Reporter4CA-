@@ -8,6 +8,17 @@ export function reportContextRecoveryBlocks(state) {
     (state.reportContextRecovery != null && state.reportContextRecovery !== 'ready')
   );
 }
+export function reportAssociationRecoveryBlocks(state) {
+  return (
+    !!state.reportAssociationPending ||
+    (state.reportAssociationRecovery != null && state.reportAssociationRecovery !== 'ready')
+  );
+}
+
+export function reportWorkspaceRecoveryBlocks(state) {
+  return reportContextRecoveryBlocks(state) || reportAssociationRecoveryBlocks(state);
+}
+
 export const uuid = (v) =>
   typeof v === 'string' &&
   v.length === 36 &&

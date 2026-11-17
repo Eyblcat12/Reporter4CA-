@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { reportContextRecoveryBlocks, strictJSON } from './protocol.js';
+import { reportWorkspaceRecoveryBlocks, strictJSON } from './protocol.js';
 import { SubjectPanel } from './SubjectPanel.jsx';
 import { EvidencePanel } from './EvidencePanel.jsx';
 import { ManualEvidencePanel } from './ManualEvidencePanel.jsx';
@@ -9,6 +9,7 @@ import { OfflineVtPanel } from './OfflineVtPanel.jsx';
 import { ManualDraftPanel } from './ManualDraftPanel.jsx';
 import { ApprovedAnalysisPanel } from './ApprovedAnalysisPanel.jsx';
 import { ReportContextPanel } from './ReportContextPanel.jsx';
+import { ReportAssociationPanel } from './ReportAssociationPanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -79,7 +80,7 @@ function WorkspaceView({ controller, state }) {
   }, [theme]);
   const ready = state.auth === 'ready';
   const authoringBlocked =
-    reportContextRecoveryBlocks(state) ||
+    reportWorkspaceRecoveryBlocks(state) ||
     !!state.authoringPending ||
     (state.authoringRecovery != null && state.authoringRecovery !== 'ready');
   const offlineBlocked =
@@ -378,6 +379,7 @@ function WorkspaceView({ controller, state }) {
                 />
               )}
               <ReportContextPanel controller={controller} state={state} />
+              <ReportAssociationPanel controller={controller} state={state} />
             </div>
             <aside className="panel" aria-labelledby="create-heading">
               <h2 id="create-heading">Tạo case mới</h2>

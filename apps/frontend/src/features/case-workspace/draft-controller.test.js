@@ -1127,3 +1127,218 @@ describe('report-context workspace', () => {
     expect(contextState(h).reportContexts.items).toEqual([]);
   });
 });
+
+function associationFixture(snapshot = approvedFixture(), decision = 'pending') {
+  const context = reportContextFixture();
+  const asset = context.detail.assets[0];
+  const supporting_citation_ids = [snapshot.body.citations[0].id];
+  const body = {
+    ...context.detail.scope,
+    report_context_id: context.header.report_context_id,
+    context_revision: 1,
+    context_digest: context.header.context_digest,
+    context_authority_digest: context.header.authority_digest,
+    snapshot_id: snapshot.row.snapshot_id,
+    snapshot_content_digest: snapshot.row.content_digest,
+    asset_id: asset.asset_id,
+    asset_kind: asset.type,
+    relation: 'relevant_to',
+    supporting_citation_ids,
+    created_by: id(5),
+  };
+  const receipt = {
+    proposal_id: snapshot.row.snapshot_id === id(40) ? id(94) : id(93),
+    proposal_digest: sha256(body),
+    citation_set_digest: sha256(supporting_citation_ids),
+  };
+  const reviewed = decision !== 'pending';
+  const header = {
+    ...receipt,
+    report_context_id: body.report_context_id,
+    context_revision_decimal: '1',
+    snapshot_id: body.snapshot_id,
+    snapshot_content_digest: body.snapshot_content_digest,
+    asset_id: body.asset_id,
+    asset_kind: body.asset_kind,
+    relation: body.relation,
+    created_at: '2027-01-01T00:00:00.000000Z',
+    association_decision_id: reviewed ? id(95) : null,
+    recorded_decision: decision,
+    recorded_status: decision === 'accepted' ? 'active' : decision,
+    status_revision_decimal: decision === 'accepted' ? '1' : null,
+  };
+  return {
+    header,
+    receipt,
+    detail: {
+      contract_version: 'case-association-proposal-detail-v1',
+      scope: context.detail.scope,
+      header,
+      context_digest: body.context_digest,
+      context_authority_digest: body.context_authority_digest,
+      asset: {
+        asset_id: asset.asset_id,
+        asset_kind: asset.type,
+        hostname: asset.hostname,
+        ip: asset.ip,
+        os: asset.os,
+      },
+      supporting_citation_ids,
+    },
+    proposalInput: { asset_id: asset.asset_id, relation: body.relation, supporting_citation_ids },
+  };
+}
+
+const associationIndex = `/cases/${id(10)}/reporting/association-proposals?limit=25`;
+const associationDetail = ({ header }) =>
+  `/cases/${id(10)}/reporting/association-proposals/${header.proposal_id}?proposal_digest=${header.proposal_digest}&citation_set_digest=${header.citation_set_digest}`;
+const associationCreate = `${contextCreatePath}/${id(86)}/association-proposals`;
+const associationDecide = `/cases/${id(10)}/integrated-association-proposals/${id(94)}/decisions`;
+const associationPage = (items, next_after = null) => ({
+  contract_version: 'case-association-proposal-index-page-v1',
+  scope: reportContextFixture().detail.scope,
+  items,
+  next_after,
+});
+const listedAssociation = (h) => contextState(h).reportAssociations.items[0];
+const openAssociationContext = async (h) => {
+  await h.controller.refreshReportContexts();
+  await h.controller.openReportContext(listedContext(h));
+};
+
+describe('report asset association', () => {
+  it('proposes the exact current asset and blocks competing context writes after a lost response', async () => {
+    const h = harness(),
+      f = reportContextFixture(),
+      a = associationFixture();
+    const posts = [];
+    useApprovedFixtures(h, (path, init) => {
+      if (path === contextIndexPath) return response(contextPage([f.header]));
+      if (path === contextViewPath(f)) return response(f.detail);
+      if (path === associationCreate) {
+        posts.push({ body: init.body, headers: init.headers });
+        if (posts.length === 1) throw new Error('Synthetic response loss');
+        return response(a.receipt);
+      }
+      return undefined;
+    });
+    await selected(h);
+    await openForContext(h);
+    await h.controller.proposeReportAssociation(a.proposalInput);
+    expect(posts).toHaveLength(0);
+    await openAssociationContext(h);
+    await h.controller.proposeReportAssociation(a.proposalInput);
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0].body)).toMatchObject({
+      report_context_id: f.header.report_context_id,
+      context_revision: 1,
+      expected_authority_digest: f.header.authority_digest,
+      snapshot_id: id(40),
+      expected_content_digest: approvedFixture().row.content_digest,
+      ...a.proposalInput,
+    });
+    await h.controller.saveReportContext(contextInput(f, 'Competing context edit'));
+    expect(h.fetcher.mock.calls.map(([path]) => path)).not.toContain(contextSavePath(f));
+    expect([...h.data.values()].join('\n')).not.toContain(
+      a.proposalInput.supporting_citation_ids[0],
+    );
+    await h.controller.replayReportAssociation({ ...a.proposalInput, relation: 'suspected_on' });
+    expect(posts).toHaveLength(1);
+    await h.controller.replayReportAssociation(a.proposalInput);
+    expect(posts).toEqual([posts[0], posts[0]]);
+    expect(contextState(h).reportAssociationReceipt).toMatchObject(a.receipt);
+    expect(contextState(h).reportAssociationPending).toBeNull();
+    expect(contextState(h).reportContextDetail.value).toMatchObject(f.detail);
+    expect(approvedState(h).value.snapshot_id).toBe(id(40));
+  });
+
+  it('recovers an independent decision without owner context and replays a committed decision by its original pins', async () => {
+    const h = harness(),
+      a = associationFixture(),
+      accepted = associationFixture(approvedFixture(), 'accepted');
+    const command = {
+      decision: 'accepted',
+      reason: 'Private reason fixture',
+      audience: 'internal',
+    };
+    const posts = [];
+    h.setPerson(id(6));
+    useApprovedFixtures(h, (path, init) => {
+      if (path === associationIndex) return response(associationPage([a.header]));
+      if (path === associationDetail(a)) return response((posts.length ? accepted : a).detail);
+      if (path === associationDecide) {
+        posts.push({ body: init.body, headers: init.headers });
+        if (posts.length === 1) throw new Error('Synthetic response loss');
+        return response({
+          ...a.receipt,
+          association_decision_id: posts.length === 2 ? id(96) : id(95),
+          decision: 'accepted',
+        });
+      }
+      return undefined;
+    });
+    await selected(h);
+    await openForContext(h);
+    await h.controller.refreshReportAssociations();
+    await h.controller.openReportAssociation(listedAssociation(h));
+    expect(contextState(h).reportAssociationDetail.value).toMatchObject(a.detail);
+    await h.controller.decideReportAssociation(command);
+    expect(posts).toHaveLength(1);
+    expect([...h.data.values()].join('\n')).not.toContain(command.reason);
+    await selected(h);
+    await openForContext(h);
+    await h.controller.openReportAssociationRecovery();
+    expect(contextState(h).reportAssociationDetail.value).toMatchObject(accepted.detail);
+    await h.controller.replayReportAssociation({ ...command, reason: 'Edited reason' });
+    expect(posts).toHaveLength(1);
+    await h.controller.replayReportAssociation(command);
+    expect(posts).toEqual([posts[0], posts[0]]);
+    expect(contextState(h).reportAssociationReceipt).toBeNull();
+    expect(contextState(h).reportAssociationPending).not.toBeNull();
+    await h.controller.replayReportAssociation(command);
+    expect(posts).toEqual([posts[0], posts[0], posts[0]]);
+    expect(contextState(h).reportAssociationReceipt).toMatchObject({
+      ...a.receipt,
+      association_decision_id: id(95),
+      decision: 'accepted',
+    });
+    expect(contextState(h).reportAssociationPending).toBeNull();
+    expect(contextState(h).reportContextDetail.value).toBeNull();
+    expect(approvedState(h).value.snapshot_id).toBe(id(40));
+  });
+
+  it('keeps bounded pagination across other snapshots and discards a stale detail completion', async () => {
+    const h = harness(),
+      snapshot = approvedFixture(),
+      other = approvedFixture(41);
+    const active = associationFixture(snapshot),
+      foreign = associationFixture(other),
+      wait = deferred();
+    useApprovedFixtures(
+      h,
+      (path) => {
+        if (path === associationIndex)
+          return response(associationPage([foreign.header], foreign.header.proposal_id));
+        if (path === `${associationIndex}&after=${foreign.header.proposal_id}`)
+          return response(associationPage([active.header]));
+        if (path === associationDetail(active)) return wait.promise;
+        return undefined;
+      },
+      [snapshot, other],
+    );
+    await selected(h);
+    await openForContext(h);
+    await h.controller.refreshReportAssociations();
+    expect(contextState(h).reportAssociations.items).toEqual([]);
+    expect(contextState(h).reportAssociations.next_after).toBe(foreign.header.proposal_id);
+    await h.controller.nextReportAssociations();
+    const reading = h.controller.openReportAssociation(listedAssociation(h));
+    expect(contextState(h).reportAssociationDetail.status).toBe('loading');
+    await h.controller.openApprovedAnalysis(approvedRow(h, 1));
+    wait.resolve(response(active.detail));
+    await reading;
+    expect(contextState(h).reportAssociations.items).toEqual([]);
+    expect(contextState(h).reportAssociationDetail.value).toBeNull();
+    expect(approvedState(h).value.snapshot_id).toBe(other.row.snapshot_id);
+  });
+});
