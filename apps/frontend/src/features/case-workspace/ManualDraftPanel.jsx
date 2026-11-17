@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { reportContextRecoveryBlocks } from './protocol.js';
 import { manualDraftFields } from './draft-authoring-protocol.js';
 
 const pageSize = 10;
@@ -800,6 +801,7 @@ function ManualEditor({ controller, state, unit }) {
       ? originalCase && (initialPending ? basis.mode === 'initial' : sameBase(basis.view, pending))
       : basis.mode === 'initial' || basis.view === activeBase);
   const blocked =
+    reportContextRecoveryBlocks(state) ||
     state.sending ||
     (!pending && state.selected?.state === 'archived') ||
     state.authoringRecovery !== 'ready' ||

@@ -115,6 +115,7 @@ function harness(options = {}) {
       setItem: vi.fn((k, v) => data.set(k, v)),
       removeItem: vi.fn((k) => data.delete(k)),
     };
+  let fixtureId = 9000;
   let handler,
     person = id(5),
     csrf = 'a'.repeat(43),
@@ -182,6 +183,7 @@ function harness(options = {}) {
     origin: 'https://workspace.test',
     cookie: () => `__Host-analysis_csrf=${csrf}`,
     now: () => clock,
+    randomUUID: () => id(fixtureId++),
     events: options.events ?? null,
   });
   active.push(controller);
@@ -851,4 +853,277 @@ describe('approved analyses in the report workspace', () => {
       expect(h.controller.getSnapshot().approvedAnalyses.selected).toBeNull();
     },
   );
+});
+
+function reportContextFixture(revision = 1, os = 'Windows Server 2022') {
+  const display = {
+    title: 'Private incident context',
+    organization: 'Example SOC',
+    assessment_date: '2027-01-01',
+  };
+  const row = {
+    asset_id: id(87),
+    workspace_id: workspace,
+    customer_id: customer,
+    type: 'server',
+    hostname: 'Private asset alpha',
+    ip: '192.0.2.10',
+    os,
+    legacy_payload_json: '{"label":"original","score":1.25}',
+  };
+  const context = {
+    report_context_id: id(86),
+    revision,
+    workspace_id: workspace,
+    customer_id: customer,
+    report_type: 'full',
+    rows: [row],
+  };
+  const context_digest = sha256(context);
+  const authority_digest = sha256({ context, display });
+  const header = {
+    report_context_id: context.report_context_id,
+    revision_decimal: String(revision),
+    context_digest,
+    authority_digest,
+    asset_count: 1,
+    created_at: '2027-01-01T00:00:00.000000Z',
+  };
+  return {
+    header,
+    detail: {
+      contract_version: 'case-report-context-detail-v1',
+      scope: { workspace_id: workspace, customer_id: customer, case_id: id(10) },
+      report_context_id: context.report_context_id,
+      revision_decimal: String(revision),
+      current_revision_decimal: String(revision),
+      context_digest,
+      authority_digest,
+      display,
+      assets: [row],
+    },
+  };
+}
+const contextPage = (items) => ({
+  contract_version: 'case-report-context-index-page-v1',
+  scope: { workspace_id: workspace, customer_id: customer, case_id: id(10) },
+  items,
+  next_after: null,
+});
+const contextIndexPath = `/cases/${id(10)}/reporting/report-contexts?limit=25`;
+const contextCreatePath = `/cases/${id(10)}/integrated-contexts`;
+const contextViewPath = (f) =>
+  `/cases/${id(10)}/reporting/report-contexts/${f.header.report_context_id}?revision=${f.header.revision_decimal}&authority_digest=${f.header.authority_digest}`;
+const contextSavePath = (f) =>
+  `/cases/${id(10)}/integrated-contexts/${f.header.report_context_id}/revisions`;
+const contextInput = (f, os = f.detail.assets[0].os, create = false) => ({
+  display: { ...f.detail.display },
+  rows: f.detail.assets.map(({ asset_id, type, hostname, ip }) => ({
+    asset_id: create ? null : asset_id,
+    type,
+    hostname,
+    ip,
+    os,
+  })),
+});
+const contextReceipt = (submitted, options = {}) => {
+  const actual = JSON.parse(submitted);
+  const identity = actual.report_context_id || id(90);
+  const revision = (actual.base_revision || 0) + 1;
+  const asset_mapping = actual.rows.map((row, n) => ({
+    client_row_key: row.client_row_key,
+    asset_id: row.asset_id || id(91 + n),
+  }));
+  const rows = actual.rows.map((row, n) => ({
+    asset_id: asset_mapping[n].asset_id,
+    workspace_id: workspace,
+    customer_id: customer,
+    type: row.type,
+    hostname: row.hostname,
+    ip: row.ip,
+    os: row.os,
+    legacy_payload_json: row.legacy_payload_json,
+  }));
+  const context = {
+    report_context_id: identity,
+    revision,
+    workspace_id: workspace,
+    customer_id: customer,
+    report_type: 'full',
+    rows,
+  };
+  return {
+    report_context_id: identity,
+    revision,
+    context_digest: sha256(context),
+    authority_digest: sha256({ context, display: actual.display }),
+    asset_mapping,
+    ...options,
+  };
+};
+function useApprovedFixtures(h, handler, snapshots = [approvedFixture()]) {
+  h.handle((path, init) => {
+    if (path === approvedList()) return response(approvedPage(snapshots.map(({ row }) => row)));
+    const active = snapshots.find((f) => path === approvedDetail(f));
+    if (active) return response(null, 200, exactJSON(active.body));
+    return handler(path, init);
+  });
+}
+async function openForContext(h, index = 0) {
+  await h.controller.refreshApprovedAnalyses();
+  await h.controller.openApprovedAnalysis(approvedRow(h, index));
+}
+const contextState = (h) => h.controller.getSnapshot();
+const listedContext = (h) => contextState(h).reportContexts.items[0];
+
+describe('report-context workspace', () => {
+  it('compares separately pinned revisions without silently replacing the edit basis', async () => {
+    const h = harness(),
+      old = reportContextFixture(),
+      current = reportContextFixture(2, 'Windows Server 2025');
+    let advanced = false;
+    const posts = [];
+    useApprovedFixtures(h, (path, init) => {
+      if (path === contextIndexPath)
+        return response(contextPage([(advanced ? current : old).header]));
+      if (path === contextViewPath(old))
+        return response({ ...old.detail, current_revision_decimal: advanced ? '2' : '1' });
+      if (path === contextViewPath(current)) return response(current.detail);
+      if (path === contextSavePath(current)) {
+        posts.push(init.body);
+        return response(contextReceipt(init.body));
+      }
+      return undefined;
+    });
+    await selected(h);
+    await h.controller.refreshReportContexts();
+    expect(h.fetcher.mock.calls.map(([path]) => path)).not.toContain(contextIndexPath);
+    await openForContext(h);
+    await h.controller.refreshReportContexts();
+    await h.controller.openReportContext(listedContext(h));
+    expect(contextState(h).reportContextDetail.value).toMatchObject(old.detail);
+    advanced = true;
+    await h.controller.refreshReportContexts();
+    await h.controller.loadReportContextComparison();
+    expect(contextState(h).reportContextDetail.value.revision_decimal).toBe('1');
+    expect(contextState(h).reportContextComparison.value).toMatchObject(current.detail);
+    await h.controller.saveReportContext(contextInput(old, 'Missed revision'));
+    expect(posts).toHaveLength(0);
+    await h.controller.openReportContext(listedContext(h));
+    await h.controller.saveReportContext(contextInput(current, 'Modified'));
+    expect(posts).toHaveLength(1);
+    expect(JSON.parse(posts[0])).toMatchObject({
+      report_context_id: current.header.report_context_id,
+      base_revision: 2,
+      expected_authority_digest: current.header.authority_digest,
+      rows: [
+        { asset_id: id(87), legacy_payload_json: current.detail.assets[0].legacy_payload_json },
+      ],
+    });
+    expect(contextState(h).reportContextReceipt.revision_decimal).toBe('3');
+    expect(approvedState(h).value.snapshot_id).toBe(id(40));
+  });
+
+  it('retains a bodyless create recovery across reconnect and replays only exact original content', async () => {
+    const h = harness(),
+      f = reportContextFixture(),
+      input = contextInput(f, 'Context fixture OS', true),
+      sent = [];
+    useApprovedFixtures(h, (path, init) => {
+      if (path === contextIndexPath) return response(contextPage([]));
+      if (path !== contextCreatePath) return undefined;
+      sent.push({ body: init.body, headers: init.headers });
+      if (sent.length === 1) throw Error('Response disconnected after persistence');
+      return response(contextReceipt(init.body));
+    });
+    await selected(h);
+    await openForContext(h);
+    await h.controller.createReportContext(input);
+    expect(sent).toHaveLength(1);
+    const pending = contextState(h).reportContextPending;
+    expect(pending).toMatchObject({ operation: 'create', case_id: id(10), snapshot_id: id(40) });
+    const raw = [...h.data.values()].join('\n');
+    expect(raw).not.toMatch(
+      /Private incident|Private asset|192\.0\.2\.10|legacy_payload_json|Context fixture OS/,
+    );
+    const prior = sent[0];
+    await selected(h);
+    await openForContext(h);
+    expect(contextState(h).reportContextPending).toEqual(pending);
+    await h.controller.replayReportContext(contextInput(f, 'Changed form', true));
+    expect(sent).toHaveLength(1);
+    await h.controller.replayReportContext(input);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual(prior);
+    expect(contextState(h).reportContextPending).toBeNull();
+    expect(contextState(h).reportContextReceipt).toMatchObject({
+      revision_decimal: '1',
+      asset_mapping: [{ asset_id: id(91) }],
+    });
+    expect(h.data.size).toBe(0);
+  });
+
+  it('recovers an original historical edit base after a commited response is lost', async () => {
+    const h = harness(),
+      f = reportContextFixture(),
+      input = contextInput(f, 'Updated OS'),
+      sent = [];
+    const next = reportContextFixture(2, 'Updated OS');
+    useApprovedFixtures(h, (path, init) => {
+      if (path === contextIndexPath)
+        return response(contextPage([sent.length ? next.header : f.header]));
+      if (path === contextViewPath(f))
+        return response({ ...f.detail, current_revision_decimal: sent.length ? '2' : '1' });
+      if (path === contextSavePath(f)) {
+        sent.push({ body: init.body, headers: init.headers });
+        if (sent.length === 1) throw Error('Response disconnected after persistence');
+        return response(contextReceipt(init.body));
+      }
+      return undefined;
+    });
+    await selected(h);
+    await openForContext(h);
+    await h.controller.refreshReportContexts();
+    await h.controller.openReportContext(listedContext(h));
+    await h.controller.saveReportContext(input);
+    expect(sent).toHaveLength(1);
+    await selected(h);
+    await openForContext(h);
+    await h.controller.openReportContextRecovery();
+    expect(contextState(h).reportContextDetail.value).toMatchObject({
+      revision_decimal: '1',
+      current_revision_decimal: '2',
+      assets: [{ asset_id: id(87), legacy_payload_json: f.detail.assets[0].legacy_payload_json }],
+    });
+    await h.controller.replayReportContext(input);
+    expect(sent).toEqual([sent[0], sent[0]]);
+    expect(contextState(h).reportContextPending).toBeNull();
+    expect(contextState(h).reportContextReceipt.revision_decimal).toBe('2');
+  });
+
+  it('ignores a delayed context detail when the operator selects another snapshot in the same case', async () => {
+    const h = harness(),
+      f = reportContextFixture(),
+      wait = deferred();
+    useApprovedFixtures(
+      h,
+      (path) => {
+        if (path === contextIndexPath) return response(contextPage([f.header]));
+        if (path === contextViewPath(f)) return wait.promise;
+        return undefined;
+      },
+      [approvedFixture(), approvedFixture(41)],
+    );
+    await selected(h);
+    await openForContext(h);
+    await h.controller.refreshReportContexts();
+    const pending = h.controller.openReportContext(listedContext(h));
+    expect(contextState(h).reportContextDetail.status).toBe('loading');
+    await h.controller.openApprovedAnalysis(approvedRow(h, 1));
+    wait.resolve(response(f.detail));
+    await pending;
+    expect(approvedState(h).value.snapshot_id).toBe(id(41));
+    expect(contextState(h).reportContextDetail.value).toBeNull();
+    expect(contextState(h).reportContexts.items).toEqual([]);
+  });
 });

@@ -1,6 +1,13 @@
 const encoder = new TextEncoder();
 export const bytes = (value) => encoder.encode(value).length;
 export const STORAGE_KEY = 'report-workspace-pending-v1';
+
+export function reportContextRecoveryBlocks(state) {
+  return (
+    !!state.reportContextPending ||
+    (state.reportContextRecovery != null && state.reportContextRecovery !== 'ready')
+  );
+}
 export const uuid = (v) =>
   typeof v === 'string' &&
   v.length === 36 &&

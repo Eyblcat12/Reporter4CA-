@@ -1,4 +1,5 @@
 import React from 'react';
+import { reportContextRecoveryBlocks } from './protocol.js';
 
 const identityLabels = {
   verified: 'Verified sample identity',
@@ -152,6 +153,7 @@ export function SubjectPanel({ controller, state }) {
   const pending = state.subjectPending;
   const archived = state.selected?.state === 'archived';
   const offlineBlocked =
+    reportContextRecoveryBlocks(state) ||
     !!state.authoringPending ||
     (state.authoringRecovery != null && state.authoringRecovery !== 'ready') ||
     !!state.offlinePending ||

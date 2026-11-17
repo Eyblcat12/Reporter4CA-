@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { reportContextRecoveryBlocks } from './protocol.js';
 export function ReviewActions({ controller, state }) {
   const [operation, setOperation] = useState(''),
     [audience, setAudience] = useState(''),
@@ -40,6 +41,7 @@ export function ReviewActions({ controller, state }) {
     selected?.case_id === pending.case_id &&
     selected?.customer_id === pending.customer_id;
   const blocked =
+    reportContextRecoveryBlocks(state) ||
     state.sending ||
     state.reviewRecovery !== 'ready' ||
     !!state.pending ||

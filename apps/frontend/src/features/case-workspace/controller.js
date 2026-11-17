@@ -24,6 +24,17 @@ import { parseEvidencePage } from './evidence-protocol.js';
 import { parseDraftPage, parseDraftMetadata, parseDraftView } from './draft-protocol.js';
 import { parseApprovedAnalysisPage, parseApprovedAnalysisView } from './report-protocol.js';
 import {
+  REPORT_CONTEXT_STORAGE_KEY,
+  parseReportContextPage,
+  reportContextDetailPath,
+  parseReportContextDetail,
+  parseReportContextPending,
+  prepareReportContext,
+  rebuildReportContext,
+  reportContextMutationPath,
+  parseReportContextReceipt,
+} from './report-context-protocol.js';
+import {
   REVIEW_STORAGE_KEY,
   copyReviewInput,
   prepareReviewAction,
@@ -112,6 +123,13 @@ export function createWorkspaceController({
     draftDetail: emptyDraftDetail(),
     approvedAnalyses: evidencePage(),
     approvedAnalysisDetail: emptyApprovedAnalysisDetail(),
+    reportContexts: evidencePage(),
+    reportContextDetail: emptyApprovedAnalysisDetail(),
+    reportContextComparison: emptyApprovedAnalysisDetail(),
+    reportContextPending: null,
+    reportContextRecovery: 'unknown',
+    reportContextReceipt: null,
+    reportContextEpoch: 0,
     manualBases: evidencePage(),
     manualReceipt: null,
     subjectPending: null,
@@ -149,6 +167,9 @@ export function createWorkspaceController({
       draftDetail: 0,
       approvedAnalyses: 0,
       approvedAnalysisDetail: 0,
+      reportContexts: 0,
+      reportContextDetail: 0,
+      reportContextComparison: 0,
     },
     caseGeneration = 0,
     locked = false,
@@ -159,7 +180,8 @@ export function createWorkspaceController({
     manualDiscardRequired = false,
     reviewDiscardRequired = false,
     offlineDiscardRequired = false,
-    authoringDiscardRequired = false;
+    authoringDiscardRequired = false,
+    reportContextDiscardRequired = false;
   const emit = (patch) => {
     const next = { ...state, ...patch };
     if (
@@ -189,6 +211,19 @@ export function createWorkspaceController({
       next.approvedAnalyses = evidencePage();
       next.approvedAnalysisDetail = emptyApprovedAnalysisDetail();
     }
+    if (
+      next.auth !== state.auth ||
+      next.session !== state.session ||
+      next.selected !== state.selected ||
+      next.approvedAnalyses.selected !== state.approvedAnalyses.selected ||
+      next.approvedAnalysisDetail !== state.approvedAnalysisDetail
+    ) {
+      serial.reportContexts++;
+      Object.assign(next, clearReportContextDetails(), {
+        reportContexts: evidencePage(),
+        reportContextReceipt: null,
+      });
+    }
     state = next;
     listeners.forEach((fn) => fn());
   };
@@ -208,7 +243,9 @@ export function createWorkspaceController({
     storage.removeItem(OFFLINE_STORAGE_KEY);
     storage.removeItem(DRAFT_SAVE_STORAGE_KEY);
     storage.removeItem(REVIEW_STORAGE_KEY);
+    storage.removeItem(REPORT_CONTEXT_STORAGE_KEY);
     if (
+      storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null ||
       storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null ||
       storage.getItem(OFFLINE_STORAGE_KEY) !== null ||
       storage.getItem(REVIEW_STORAGE_KEY) !== null ||
@@ -719,6 +756,463 @@ export function createWorkspaceController({
     }
   }
 
+  function reportContextTarget() {
+    const row = state.approvedAnalyses.selected;
+    const detail = state.approvedAnalysisDetail;
+    const snapshot = detail.value;
+    if (
+      state.auth !== 'ready' ||
+      !state.context ||
+      !state.session ||
+      !state.selected ||
+      state.approvedAnalyses.status !== 'ready' ||
+      !state.approvedAnalyses.items.includes(row) ||
+      row.recorded_status !== 'active' ||
+      detail.status !== 'ready' ||
+      snapshot?.snapshot_id !== row.snapshot_id ||
+      snapshot?.content_digest !== row.content_digest ||
+      snapshot?.content?.case_id !== state.selected.case_id ||
+      snapshot.content.customer_id !== state.selected.customer_id ||
+      snapshot.content.workspace_id !== state.context.workspace_id
+    )
+      return null;
+    return {
+      snapshot,
+      scope: {
+        ...scope(),
+        customer_id: state.selected.customer_id,
+        case_id: state.selected.case_id,
+        snapshot_id: snapshot.snapshot_id,
+        snapshot_content_digest: snapshot.content_digest,
+      },
+    };
+  }
+
+  function reportContextCurrent(target, epoch, caseEpoch) {
+    return (
+      epoch === generation &&
+      caseEpoch === caseGeneration &&
+      !checkExpiry() &&
+      manualSessionCurrent() &&
+      reportContextTarget()?.snapshot === target.snapshot
+    );
+  }
+
+  function clearReportContextDetails() {
+    serial.reportContextDetail++;
+    serial.reportContextComparison++;
+    return {
+      reportContextDetail: emptyApprovedAnalysisDetail(),
+      reportContextComparison: emptyApprovedAnalysisDetail(),
+      reportContextEpoch: state.reportContextEpoch + 1,
+    };
+  }
+
+  function reportContextReadError(error, kind) {
+    const status =
+      error.status === 409
+        ? 'conflict'
+        : [403, 404].includes(error.status)
+          ? 'unavailable'
+          : 'error';
+    return {
+      status,
+      error:
+        status === 'conflict'
+          ? 'The requested context pins no longer match. Refresh and explicitly review the revision.'
+          : status === 'unavailable'
+            ? 'Report context is unavailable with current case access.'
+            : `Unable to load ${kind}. Retry to check current access.`,
+    };
+  }
+
+  function sameContextPins(left, right) {
+    return (
+      !!left &&
+      !!right &&
+      left.report_context_id === right.report_context_id &&
+      left.revision_decimal === right.revision_decimal &&
+      left.authority_digest === right.authority_digest &&
+      (!left.context_digest ||
+        !right.context_digest ||
+        left.context_digest === right.context_digest)
+    );
+  }
+
+  async function loadReportContexts(after = null, history = [], preserve = false) {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const target = reportContextTarget();
+    if (!target) return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const sequence = ++serial.reportContexts;
+    const priorDetail =
+      preserve && state.reportContextDetail.status === 'ready' ? state.reportContextDetail : null;
+    const priorSelected = state.reportContexts.selected;
+    const reset = clearReportContextDetails();
+    emit({
+      ...reset,
+      // Do not clear an exact historical comparison candidate on same-page refresh.
+      ...(priorDetail
+        ? { reportContextDetail: priorDetail, reportContextEpoch: state.reportContextEpoch }
+        : {}),
+      reportContexts: { ...evidencePage(), after, history, status: 'loading' },
+    });
+    const current = () =>
+      sequence === serial.reportContexts && reportContextCurrent(target, epoch, caseEpoch);
+    if (!current()) return;
+    try {
+      const value = parseReportContextPage(
+        await api(
+          `/cases/${target.scope.case_id}/reporting/report-contexts?limit=25${after ? `&after=${after}` : ''}`,
+          {
+            limit: 1048576,
+          },
+        ),
+        target.scope,
+      );
+      if (!current()) return;
+      if (after && value.items.some((item) => item.report_context_id <= after))
+        throw new Error('Invalid context order.');
+      const base = priorDetail?.value;
+      const listed = value.items.find((item) => item.report_context_id === base?.report_context_id);
+      const retain =
+        state.reportContextDetail === priorDetail &&
+        listed &&
+        (sameContextPins(listed, base) ||
+          BigInt(listed.revision_decimal) > BigInt(base.revision_decimal));
+      emit({
+        ...(retain ? {} : clearReportContextDetails()),
+        reportContexts: {
+          ...value,
+          after,
+          history,
+          status: 'ready',
+          error: '',
+          selected: retain ? priorSelected : null,
+        },
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        ...clearReportContextDetails(),
+        reportContexts: {
+          ...evidencePage(),
+          after,
+          history,
+          ...reportContextReadError(error, 'report contexts'),
+        },
+      });
+    }
+  }
+
+  async function readReportContext(pins, { row = null, comparison = false } = {}) {
+    if (
+      locked ||
+      state.reportContexts.status === 'loading' ||
+      checkExpiry() ||
+      !manualSessionCurrent()
+    )
+      return;
+    const target = reportContextTarget();
+    if (!target) return;
+    const kind = comparison ? 'reportContextComparison' : 'reportContextDetail';
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const base = state.reportContextDetail;
+    if (!comparison) {
+      emit({
+        ...clearReportContextDetails(),
+        reportContexts: { ...state.reportContexts, selected: row },
+      });
+      if (!reportContextCurrent(target, epoch, caseEpoch)) return;
+    }
+    const sequence = ++serial[kind];
+    const current = () =>
+      serial[kind] === sequence &&
+      reportContextCurrent(target, epoch, caseEpoch) &&
+      (!comparison || state.reportContextDetail === base);
+    emit({ [kind]: { ...emptyApprovedAnalysisDetail(), status: 'loading' } });
+    if (!current()) return;
+    try {
+      const value = await api(reportContextDetailPath(target.scope, pins), {
+        limit: 3 * 1024 * 1024,
+        responseParser: (raw) => parseReportContextDetail(raw, target.scope, pins),
+      });
+      if (!current()) return;
+      if (comparison && value.current_revision_decimal !== value.revision_decimal) {
+        emit({
+          [kind]: {
+            value: null,
+            status: 'conflict',
+            error: 'The context advanced again. Refresh its list before comparing.',
+          },
+        });
+        return;
+      }
+      emit({ [kind]: { status: 'ready', value, error: '' } });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      const problem = { value: null, ...reportContextReadError(error, 'the selected revision') };
+      if (comparison && problem.status === 'unavailable') {
+        // They share the case READ authority; do not keep old inventory visible
+        // after the other guarded revision reported that access was denied.
+        emit({ ...clearReportContextDetails(), reportContextDetail: problem });
+      } else emit({ [kind]: problem });
+    }
+  }
+
+  function reportContextPendingPins(pending) {
+    return pending?.report_context_id
+      ? {
+          report_context_id: pending.report_context_id,
+          revision_decimal: pending.base_revision_decimal,
+          authority_digest: pending.expected_authority_digest,
+        }
+      : null;
+  }
+
+  function restoreReportContext(authScope) {
+    let previous = null;
+    try {
+      if (state.reportContextPending)
+        previous = parseReportContextPending(JSON.stringify(state.reportContextPending), authScope);
+    } catch {
+      // Another HUMAN never inherits saved intent.
+    }
+    try {
+      if (reportContextDiscardRequired) {
+        storage.removeItem(REPORT_CONTEXT_STORAGE_KEY);
+        if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null)
+          throw new Error('Removal failed.');
+        reportContextDiscardRequired = false;
+        previous = null;
+      }
+      const raw = storage.getItem(REPORT_CONTEXT_STORAGE_KEY);
+      let pending = previous;
+      if (raw !== null) {
+        try {
+          pending = parseReportContextPending(raw, authScope);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(pending))
+            throw new Error('Recovery changed.');
+        } catch {
+          if (previous)
+            return { reportContextPending: previous, reportContextRecovery: 'unavailable' };
+          storage.removeItem(REPORT_CONTEXT_STORAGE_KEY);
+          if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null)
+            throw new Error('Removal failed.');
+          pending = null;
+        }
+      }
+      if (pending && raw !== JSON.stringify(pending)) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(REPORT_CONTEXT_STORAGE_KEY, saved);
+        if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== saved)
+          throw new Error('Readback failed.');
+      }
+      return { reportContextPending: pending, reportContextRecovery: 'ready' };
+    } catch {
+      return { reportContextPending: previous, reportContextRecovery: 'unavailable' };
+    }
+  }
+
+  function reportContextLaneClear() {
+    if (
+      state.reportContextPending ||
+      state.reportContextRecovery !== 'ready' ||
+      reportContextDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return false;
+    try {
+      if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) === null) return true;
+      emit({
+        ...restoreReportContext(scope()),
+        error: 'Resolve the saved report context before sending another command.',
+      });
+    } catch {
+      emit({
+        reportContextRecovery: 'unavailable',
+        error: 'Recheck report context recovery before continuing.',
+      });
+    }
+    return false;
+  }
+
+  function reportContextOtherLanesReady() {
+    return (
+      !clearRecoveryRequired &&
+      !subjectDiscardRequired &&
+      !manualDiscardRequired &&
+      !reviewDiscardRequired &&
+      !offlineDiscardRequired &&
+      !authoringDiscardRequired &&
+      [
+        ['pending', 'recovery', STORAGE_KEY],
+        ['subjectPending', 'subjectRecovery', SUBJECT_STORAGE_KEY],
+        ['manualPending', 'manualRecovery', MANUAL_STORAGE_KEY],
+        ['reviewPending', 'reviewRecovery', REVIEW_STORAGE_KEY],
+        ['offlinePending', 'offlineRecovery', OFFLINE_STORAGE_KEY],
+        ['authoringPending', 'authoringRecovery', DRAFT_SAVE_STORAGE_KEY],
+      ].every(
+        ([pending, readiness, key]) =>
+          !state[pending] && state[readiness] === 'ready' && storage.getItem(key) === null,
+      )
+    );
+  }
+
+  async function sendReportContext(operation, input) {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      state.selected?.state === 'archived' ||
+      state.reportContextRecovery !== 'ready' ||
+      reportContextDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return;
+    const target = reportContextTarget();
+    if (!target) return;
+    const replay = operation === 'replay';
+    let pending = state.reportContextPending;
+    if (replay !== !!pending || (!replay && !reportContextLaneClear())) return;
+    const detail = state.reportContextDetail;
+    const list = state.reportContexts;
+    const base = (replay ? reportContextPendingPins(pending) : operation === 'save')
+      ? detail.status === 'ready'
+        ? detail.value
+        : null
+      : null;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const csrf = verifiedSessionCsrf;
+    const current = () => reportContextCurrent(target, epoch, caseEpoch);
+    const selectionCurrent = () =>
+      current() &&
+      (!base ||
+        (state.reportContextDetail === detail && (replay || state.reportContexts === list)));
+    locked = true;
+    emit({
+      sending: true,
+      reportContextReceipt: null,
+      error: '',
+      message: 'Checking the report contextâ€¦',
+    });
+    try {
+      if (!reportContextOtherLanesReady())
+        throw new Error('Resolve other saved commands before saving a report context.');
+      let body;
+      if (replay) {
+        pending = parseReportContextPending(JSON.stringify(pending), target.scope);
+        const pins = reportContextPendingPins(pending);
+        if (pins && !sameContextPins(pins, base))
+          throw new Error('Open the exact original base revision before replay.');
+        if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== JSON.stringify(pending))
+          throw new Error('Original report context recovery changed.');
+        body = await rebuildReportContext(pending, target.scope, base, input, hashBytes);
+      } else {
+        if (
+          operation === 'save' &&
+          (!base ||
+            base.revision_decimal !== base.current_revision_decimal ||
+            list.status !== 'ready' ||
+            !list.items.some((row) => sameContextPins(row, base)))
+        )
+          throw new Error(
+            'Refresh the list and open the exact current context revision before saving.',
+          );
+        if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null)
+          throw new Error('Resolve the existing report context recovery first.');
+        const prepared = await prepareReportContext(
+          target.scope,
+          base,
+          input,
+          randomUUID,
+          hashBytes,
+        );
+        if (!selectionCurrent()) return;
+        if (!reportContextOtherLanesReady() || storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null)
+          throw new Error('Recovery changed while preparing the report context.');
+        pending = prepared.pending;
+        body = prepared.body;
+        const saved = JSON.stringify(pending);
+        // Keep a known uncertain intent in memory even if storage write/readback fails.
+        emit({ reportContextPending: pending });
+        if (!selectionCurrent()) return;
+        storage.setItem(REPORT_CONTEXT_STORAGE_KEY, saved);
+        if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== saved)
+          throw new Error('Recovery readback failed.');
+      }
+      if (!selectionCurrent()) return;
+      if (
+        !reportContextOtherLanesReady() ||
+        storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== JSON.stringify(pending)
+      )
+        throw new Error('Recovery changed before sending the report context.');
+      const receipt = await api(reportContextMutationPath(pending), {
+        method: 'POST',
+        body,
+        limit: 3 * 1024 * 1024,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          'X-Request-ID': pending.request_id,
+          'Idempotency-Key': pending.idempotency_key,
+        },
+        responseParser: (raw) => parseReportContextReceipt(raw, pending, body, hashBytes),
+      });
+      if (!selectionCurrent()) return;
+      if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== JSON.stringify(pending))
+        throw new Error('The receipt arrived but original recovery changed.');
+      storage.removeItem(REPORT_CONTEXT_STORAGE_KEY);
+      if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null)
+        throw new Error('The receipt arrived but recovery could not be removed.');
+      serial.reportContexts++;
+      emit({
+        ...clearReportContextDetails(),
+        reportContexts: evidencePage(),
+        reportContextPending: null,
+        reportContextRecovery: 'ready',
+        reportContextReceipt: receipt,
+        error: '',
+        message: 'Report context saved. Open the confirmed revision or refresh its list.',
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      let recovery = state.reportContextRecovery;
+      try {
+        if (
+          storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== (pending ? JSON.stringify(pending) : null)
+        )
+          recovery = 'unavailable';
+      } catch {
+        recovery = 'unavailable';
+      }
+      emit({
+        ...([403, 404].includes(error.status)
+          ? { ...clearReportContextDetails(), reportContexts: evidencePage() }
+          : {}),
+        reportContextRecovery: recovery,
+        error:
+          error.status === 409
+            ? 'Report context conflict. Review the exact current revision; the original command is unchanged.'
+            : [403, 404].includes(error.status)
+              ? 'Report context save is unavailable with current case access.'
+              : 'Report context was not confirmed. Check the original inputs and recovery before retrying.',
+        message: state.reportContextPending
+          ? 'The original command is retained. Only explicit exact replay or discard is available.'
+          : '',
+      });
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
   function restoreReview(authScope) {
     let previous = null;
     try {
@@ -1003,6 +1497,7 @@ export function createWorkspaceController({
   }
   function reviewOtherLanesReady() {
     return (
+      reportContextLaneClear() &&
       !state.pending &&
       !state.subjectPending &&
       !state.manualPending &&
@@ -1254,6 +1749,7 @@ export function createWorkspaceController({
   }
 
   function authoringLaneClear() {
+    if (!reportContextLaneClear()) return false;
     if (
       state.authoringPending ||
       state.authoringRecovery !== 'ready' ||
@@ -2090,6 +2586,9 @@ export function createWorkspaceController({
       const authoringRecovered = clearRecoveryRequired
         ? { authoringPending: null, authoringRecovery: 'unavailable' }
         : restoreAuthoring(selectedScope);
+      const contextRecovered = clearRecoveryRequired
+        ? { reportContextPending: null, reportContextRecovery: 'unavailable' }
+        : restoreReportContext(selectedScope);
       emit({
         context,
         session,
@@ -2100,6 +2599,7 @@ export function createWorkspaceController({
         ...authoringRecovered,
         ...offlineRecovered,
         ...reviewRecovered,
+        ...contextRecovered,
         auth: 'ready',
         message,
         error: '',
@@ -2434,6 +2934,103 @@ export function createWorkspaceController({
         });
       }
     },
+    refreshReportContexts() {
+      const contextPage = state.reportContexts;
+      return loadReportContexts(contextPage.after, contextPage.history, true);
+    },
+    nextReportContexts() {
+      const contextPage = state.reportContexts;
+      if (contextPage.status === 'ready' && contextPage.next_after)
+        return loadReportContexts(
+          contextPage.next_after,
+          [...contextPage.history, contextPage.after].slice(-1000),
+        );
+    },
+    previousReportContexts() {
+      const contextPage = state.reportContexts;
+      if (
+        ['ready', 'error', 'unavailable'].includes(contextPage.status) &&
+        contextPage.history.length
+      )
+        return loadReportContexts(contextPage.history.at(-1), contextPage.history.slice(0, -1));
+    },
+    openReportContext(row) {
+      if (state.reportContexts.status === 'ready' && state.reportContexts.items.includes(row))
+        return readReportContext(row, { row });
+    },
+    closeReportContext() {
+      if (locked) return;
+      emit({
+        ...clearReportContextDetails(),
+        reportContexts: { ...state.reportContexts, selected: null },
+      });
+    },
+    loadReportContextComparison() {
+      const base = state.reportContextDetail;
+      if (base.status !== 'ready' || state.reportContexts.status !== 'ready') return;
+      const current = state.reportContexts.items.find(
+        (row) => row.report_context_id === base.value.report_context_id,
+      );
+      if (current && BigInt(current.revision_decimal) > BigInt(base.value.revision_decimal))
+        return readReportContext(current, { comparison: true });
+    },
+    openReportContextRecovery() {
+      const target = reportContextTarget();
+      if (!target || !state.reportContextPending || state.reportContextRecovery !== 'ready') return;
+      try {
+        const pending = parseReportContextPending(
+          JSON.stringify(state.reportContextPending),
+          target.scope,
+        );
+        const pins = reportContextPendingPins(pending);
+        if (pins) return readReportContext(pins);
+      } catch {
+        emit({
+          error: 'Select the original case and approved analysis before opening recovery.',
+          message: '',
+        });
+      }
+    },
+    openSavedReportContext() {
+      if (state.reportContextReceipt) return readReportContext(state.reportContextReceipt);
+    },
+    createReportContext(input) {
+      return sendReportContext('create', input);
+    },
+    saveReportContext(input) {
+      return sendReportContext('save', input);
+    },
+    replayReportContext(input) {
+      return sendReportContext('replay', input);
+    },
+    discardReportContext() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      reportContextDiscardRequired = true;
+      try {
+        storage.removeItem(REPORT_CONTEXT_STORAGE_KEY);
+        if (storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null)
+          throw new Error('Removal failed.');
+        reportContextDiscardRequired = false;
+        emit({
+          reportContextPending: null,
+          reportContextRecovery: 'ready',
+          reportContextEpoch: state.reportContextEpoch + 1,
+          error: '',
+          message:
+            'Local context recovery was discarded. Any committed revision remains on the server.',
+        });
+      } catch {
+        emit({
+          reportContextRecovery: 'unavailable',
+          error: 'Recovery could not be removed. Recheck storage to finish discarding it.',
+        });
+      }
+    },
+    recheckReportContextStorage() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      if (clearRecoveryRequired) return connect();
+      emit({ ...restoreReportContext(scope()), error: '', message: '' });
+    },
     refreshApprovedAnalyses() {
       const page = state.approvedAnalyses;
       return loadApprovedAnalyses(page.after, page.history);
@@ -2667,6 +3264,8 @@ export function createWorkspaceController({
         offlineRecovery: 'unknown',
         reviewPending: null,
         reviewRecovery: 'unknown',
+        reportContextPending: null,
+        reportContextRecovery: 'unknown',
         pending: null,
         recovery: 'unknown',
         message: '',

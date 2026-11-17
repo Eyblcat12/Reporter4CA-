@@ -1439,3 +1439,19 @@ export function readDraftSaveReceipt(raw, pins) {
   );
   return display(metadataDTO(value));
 }
+
+// Internal primitives shared by the closed report-context codec.
+export const reportContextCodec = Object.freeze({
+  raw: rawDraftJSON,
+  canonical,
+  integer,
+  numericToken,
+  shape,
+  array,
+  display,
+  decimal,
+  digest,
+  utc,
+  scopeMatch,
+  sha256,
+});
