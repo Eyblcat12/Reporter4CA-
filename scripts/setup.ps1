@@ -37,8 +37,8 @@ $Python = if ($PythonExecutable) {
 $Npm = $null
 $Node = $null
 if (-not $UsePrebuiltFrontend) {
-    $Npm = Require-Command "npm.cmd" "Install Node.js 20 LTS (npm 10 or newer)."
-    $Node = Require-Command "node.exe" "Install Node.js 20 LTS."
+    $Npm = Require-Command "npm.cmd" "Install Node.js 26 LTS (recommended; npm 10 or newer required)."
+    $Node = Require-Command "node.exe" "Install Node.js 26 LTS (recommended)."
 }
 
 $PythonVersion = & $Python -c "import sys; print('.'.join(map(str, sys.version_info[:2])))"
@@ -52,8 +52,8 @@ if ($LASTEXITCODE -ne 0 -or (Split-Path -Leaf $PythonVenvScripts) -ne "Scripts")
 
 if (-not $UsePrebuiltFrontend) {
     $NodeVersion = [version]((& $Node -p "process.versions.node").Trim())
-    if ($LASTEXITCODE -ne 0 -or $NodeVersion -lt [version]"20.19.0" -or $NodeVersion -ge [version]"26.0.0") {
-        throw "Node.js 20.19-25.x is required; found $(& $Node --version)."
+    if ($LASTEXITCODE -ne 0 -or $NodeVersion -lt [version]"20.19.0" -or $NodeVersion -ge [version]"27.0.0") {
+        throw "Node.js 20.19 through 26.x is required (26 LTS recommended); found $(& $Node --version)."
     }
 } else {
     $PrebuiltIndex = Join-Path $Frontend "dist\index.html"
