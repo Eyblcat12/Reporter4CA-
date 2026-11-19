@@ -1,5 +1,9 @@
 import React from 'react';
-import { reportAssociationRecoveryBlocks, reportBindingRecoveryBlocks } from './protocol.js';
+import {
+  reportAssociationRecoveryBlocks,
+  reportBindingRecoveryBlocks,
+  reportCandidateRecoveryBlocks,
+} from './protocol.js';
 
 const emptyInput = () => ({
   display: { title: '', organization: '', assessment_date: '' },
@@ -136,6 +140,7 @@ function Editor({ base, state, controller, canRead, listedRevision }) {
     !state.sending &&
     !reportAssociationRecoveryBlocks(state) &&
     !reportBindingRecoveryBlocks(state) &&
+    !reportCandidateRecoveryBlocks(state) &&
     state.selected?.state !== 'archived' &&
     (!stale || !!pending) &&
     (!pending || pending.operation !== 'save' || !!base);

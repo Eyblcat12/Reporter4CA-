@@ -22,11 +22,19 @@ export function reportBindingRecoveryBlocks(state) {
   );
 }
 
+export function reportCandidateRecoveryBlocks(state) {
+  return (
+    !!state.reportCandidatePending ||
+    (state.reportCandidateRecovery != null && state.reportCandidateRecovery !== 'ready')
+  );
+}
+
 export function reportWorkspaceRecoveryBlocks(state) {
   return (
     reportContextRecoveryBlocks(state) ||
     reportAssociationRecoveryBlocks(state) ||
-    reportBindingRecoveryBlocks(state)
+    reportBindingRecoveryBlocks(state) ||
+    reportCandidateRecoveryBlocks(state)
   );
 }
 
@@ -350,11 +358,32 @@ export function makeAPI(fetcher, cookie) {
       empty = false,
       status = 200,
       responseParser = strictJSON,
+      binaryParser = null,
+      requestTimeoutMs = 20000,
     } = {},
   ) {
     requireThat(typeof responseParser === 'function');
+    requireThat(
+      binaryParser === null ||
+        (typeof binaryParser === 'function' &&
+          method === 'GET' &&
+          status === 206 &&
+          Number.isSafeInteger(limit) &&
+          limit > 0 &&
+          limit <= 65536),
+    );
+    requireThat(
+      requestTimeoutMs === 20000 ||
+        (requestTimeoutMs === 90000 &&
+          method === 'POST' &&
+          /^\/cases\/[0-9a-f-]{36}\/integrated-exact-artifacts$/.test(path) &&
+          uuid(path.split('/')[2]) &&
+          binaryParser === null &&
+          !empty),
+    );
+    const docxType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(), 20000);
+    const timer = setTimeout(() => abort.abort(), requestTimeoutMs);
     let response;
     try {
       response = await fetcher(path, {
@@ -364,7 +393,7 @@ export function makeAPI(fetcher, cookie) {
         cache: 'no-store',
         signal: abort.signal,
         headers: {
-          Accept: 'application/json',
+          Accept: binaryParser ? docxType : 'application/json',
           ...(method === 'POST' && path !== '/auth/login'
             ? { 'X-CSRF-Token': csrfCookie(cookie()) }
             : {}),
@@ -379,11 +408,11 @@ export function makeAPI(fetcher, cookie) {
         return null;
       }
       requireThat(response.status === status);
+      const contentType = response.headers.get('content-type')?.toLowerCase();
       requireThat(
-        response.headers
-          .get('content-type')
-          ?.toLowerCase()
-          .match(/^application\/json(?:;\s*charset=utf-8)?$/),
+        binaryParser
+          ? contentType === docxType
+          : contentType?.match(/^application\/json(?:;\s*charset=utf-8)?$/),
       );
       if (response.headers.has('content-length'))
         requireThat(
@@ -398,6 +427,7 @@ export function makeAPI(fetcher, cookie) {
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
+          if (binaryParser) requireThat(value instanceof Uint8Array);
           size += value.length;
           requireThat(size <= limit);
           chunks.push(value);
@@ -411,7 +441,12 @@ export function makeAPI(fetcher, cookie) {
         data.set(chunk, offset);
         offset += chunk.length;
       });
-      return responseParser(new TextDecoder('utf-8', { fatal: true }).decode(data), limit);
+      if (binaryParser) return binaryParser(data, response.headers, response.status);
+      return responseParser(
+        new TextDecoder('utf-8', { fatal: true }).decode(data),
+        limit,
+        response.headers,
+      );
     } catch (error) {
       abort.abort();
       try {

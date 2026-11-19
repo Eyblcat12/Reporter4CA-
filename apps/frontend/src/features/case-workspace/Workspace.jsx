@@ -11,6 +11,7 @@ import { ApprovedAnalysisPanel } from './ApprovedAnalysisPanel.jsx';
 import { ReportContextPanel } from './ReportContextPanel.jsx';
 import { ReportAssociationPanel } from './ReportAssociationPanel.jsx';
 import { ReportBindingPanel } from './ReportBindingPanel.jsx';
+import { ReportCandidatePanel } from './ReportCandidatePanel.jsx';
 
 function Pagination({ kind, value, controller }) {
   return (
@@ -382,6 +383,7 @@ function WorkspaceView({ controller, state }) {
               <ReportContextPanel controller={controller} state={state} />
               <ReportAssociationPanel controller={controller} state={state} />
               <ReportBindingPanel controller={controller} state={state} />
+              <ReportCandidatePanel controller={controller} state={state} />
             </div>
             <aside className="panel" aria-labelledby="create-heading">
               <h2 id="create-heading">Tạo case mới</h2>

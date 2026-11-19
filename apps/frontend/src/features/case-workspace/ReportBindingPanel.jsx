@@ -1,5 +1,9 @@
 import React from 'react';
-import { reportContextRecoveryBlocks, reportAssociationRecoveryBlocks } from './protocol.js';
+import {
+  reportContextRecoveryBlocks,
+  reportAssociationRecoveryBlocks,
+  reportCandidateRecoveryBlocks,
+} from './protocol.js';
 
 const views = [
   ['full', 'Full report'],
@@ -217,6 +221,7 @@ export function ReportBindingPanel({ state, controller }) {
   const otherRecovery =
     reportContextRecoveryBlocks(state) ||
     reportAssociationRecoveryBlocks(state) ||
+    reportCandidateRecoveryBlocks(state) ||
     !!state.pending ||
     ['subject', 'manual', 'authoring', 'offline', 'review', ''].some((lane) => {
       const recoveryKey = lane ? `${lane}Recovery` : 'recovery';

@@ -48,12 +48,26 @@ import {
 import {
   REPORT_BINDING_STORAGE_KEY,
   parseReportTemplateCatalog,
+  parseReportBindingPage,
   parseReportBindingPending,
   prepareReportBinding,
   rebuildReportBinding,
   reportBindingMutationPath,
   parseReportBindingReceipt,
 } from './report-binding-protocol.js';
+import {
+  REPORT_CANDIDATE_STORAGE_KEY,
+  reportBindingDetailPath,
+  parseReportBindingDetail,
+  prepareReportCandidate as prepareReportCandidateCommand,
+  rebuildReportCandidate as rebuildReportCandidateCommand,
+  parseReportCandidatePending,
+  parseReportCandidateReceipt,
+  candidateMetadataPath,
+  parseReportCandidateMetadata,
+  parseCandidateChunk,
+  assembleCandidateChunks,
+} from './report-candidate-protocol.js';
 import {
   REVIEW_STORAGE_KEY,
   copyReviewInput,
@@ -160,6 +174,14 @@ export function createWorkspaceController({
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
     reportBindingReceipt: null,
+    reportBindings: evidencePage(),
+    reportBindingDetail: emptyApprovedAnalysisDetail(),
+    reportCandidateMetadata: emptyApprovedAnalysisDetail(),
+    reportCandidatePreview: emptyApprovedAnalysisDetail(),
+    reportCandidatePending: null,
+    reportCandidateRecovery: 'unknown',
+    reportCandidateReceipt: null,
+    reportCandidateAcknowledgement: null,
     manualBases: evidencePage(),
     manualReceipt: null,
     subjectPending: null,
@@ -203,6 +225,10 @@ export function createWorkspaceController({
       reportAssociations: 0,
       reportAssociationDetail: 0,
       reportTemplates: 0,
+      reportBindings: 0,
+      reportBindingDetail: 0,
+      reportCandidateMetadata: 0,
+      reportCandidatePreview: 0,
     },
     caseGeneration = 0,
     locked = false,
@@ -216,7 +242,8 @@ export function createWorkspaceController({
     authoringDiscardRequired = false,
     reportContextDiscardRequired = false,
     reportAssociationDiscardRequired = false,
-    reportBindingDiscardRequired = false;
+    reportBindingDiscardRequired = false,
+    reportCandidateDiscardRequired = false;
   const emit = (patch) => {
     const next = { ...state, ...patch };
     if (
@@ -260,6 +287,12 @@ export function createWorkspaceController({
         reportAssociationReceipt: null,
         reportContexts: evidencePage(),
         reportContextReceipt: null,
+        reportBindings: evidencePage(),
+        reportBindingDetail: emptyApprovedAnalysisDetail(),
+        reportCandidateMetadata: emptyApprovedAnalysisDetail(),
+        reportCandidatePreview: emptyApprovedAnalysisDetail(),
+        reportCandidateReceipt: null,
+        reportCandidateAcknowledgement: null,
       });
     }
     if (
@@ -272,6 +305,24 @@ export function createWorkspaceController({
       next.reportTemplates = { status: 'idle', value: null, error: '' };
       next.reportBindingAssociations = [];
       next.reportBindingReceipt = null;
+    }
+    if (
+      next.auth !== state.auth ||
+      next.selected !== state.selected ||
+      next.approvedAnalysisDetail !== state.approvedAnalysisDetail ||
+      next.reportBindingDetail !== state.reportBindingDetail
+    ) {
+      serial.reportCandidateMetadata++;
+      serial.reportCandidatePreview++;
+      next.reportCandidateMetadata = emptyApprovedAnalysisDetail();
+      next.reportCandidatePreview = emptyApprovedAnalysisDetail();
+      next.reportCandidateReceipt = null;
+      next.reportCandidateAcknowledgement = null;
+    }
+    if (next.reportCandidateMetadata !== state.reportCandidateMetadata) {
+      serial.reportCandidatePreview++;
+      next.reportCandidatePreview = emptyApprovedAnalysisDetail();
+      next.reportCandidateAcknowledgement = null;
     }
     state = next;
     listeners.forEach((fn) => fn());
@@ -295,9 +346,11 @@ export function createWorkspaceController({
     storage.removeItem(REPORT_CONTEXT_STORAGE_KEY);
     storage.removeItem(REPORT_ASSOCIATION_STORAGE_KEY);
     storage.removeItem(REPORT_BINDING_STORAGE_KEY);
+    storage.removeItem(REPORT_CANDIDATE_STORAGE_KEY);
     if (
       storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== null ||
       storage.getItem(REPORT_BINDING_STORAGE_KEY) !== null ||
+      storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== null ||
       storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null ||
       storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null ||
       storage.getItem(OFFLINE_STORAGE_KEY) !== null ||
@@ -1094,9 +1147,13 @@ export function createWorkspaceController({
     return false;
   }
 
-  function reportContextOtherLanesReady({ association = true, binding = true } = {}) {
+  function reportContextOtherLanesReady({
+    association = true,
+    binding = true,
+    candidate = true,
+  } = {}) {
     return (
-      (!association || reportAssociationLaneClear({ binding })) &&
+      (!association || reportAssociationLaneClear({ binding, candidate })) &&
       !clearRecoveryRequired &&
       !subjectDiscardRequired &&
       !manualDiscardRequired &&
@@ -1110,6 +1167,9 @@ export function createWorkspaceController({
         ['reviewPending', 'reviewRecovery', REVIEW_STORAGE_KEY],
         ['offlinePending', 'offlineRecovery', OFFLINE_STORAGE_KEY],
         ['authoringPending', 'authoringRecovery', DRAFT_SAVE_STORAGE_KEY],
+        ...(candidate
+          ? [['reportCandidatePending', 'reportCandidateRecovery', REPORT_CANDIDATE_STORAGE_KEY]]
+          : []),
       ].every(
         ([pending, readiness, key]) =>
           !state[pending] && state[readiness] === 'ready' && storage.getItem(key) === null,
@@ -1442,13 +1502,14 @@ export function createWorkspaceController({
     }
   }
 
-  function reportAssociationLaneClear({ binding = true } = {}) {
+  function reportAssociationLaneClear({ binding = true, candidate = true } = {}) {
     if (
       state.reportAssociationPending ||
       state.reportAssociationRecovery !== 'ready' ||
       reportAssociationDiscardRequired ||
       clearRecoveryRequired ||
-      (binding && !reportBindingLaneClear())
+      (binding && !reportBindingLaneClear({ candidate })) ||
+      (candidate && !reportCandidateLaneClear())
     )
       return false;
     try {
@@ -1510,12 +1571,13 @@ export function createWorkspaceController({
     }
   }
 
-  function reportBindingLaneClear() {
+  function reportBindingLaneClear({ candidate = true } = {}) {
     if (
       state.reportBindingPending ||
       state.reportBindingRecovery !== 'ready' ||
       reportBindingDiscardRequired ||
-      clearRecoveryRequired
+      clearRecoveryRequired ||
+      (candidate && !reportCandidateLaneClear())
     )
       return false;
     try {
@@ -1539,6 +1601,681 @@ export function createWorkspaceController({
       reportAssociationLaneClear({ binding: false }) &&
       reportContextLaneClear()
     );
+  }
+
+  function restoreReportCandidate(authScope) {
+    let previous = null;
+    try {
+      if (state.reportCandidatePending)
+        previous = parseReportCandidatePending(
+          JSON.stringify(state.reportCandidatePending),
+          authScope,
+        );
+    } catch {
+      // A different HUMAN never inherits the original candidate command.
+    }
+    try {
+      if (reportCandidateDiscardRequired) {
+        storage.removeItem(REPORT_CANDIDATE_STORAGE_KEY);
+        if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== null)
+          throw new Error('Removal failed.');
+        reportCandidateDiscardRequired = false;
+        previous = null;
+      }
+      const raw = storage.getItem(REPORT_CANDIDATE_STORAGE_KEY);
+      let pending = previous;
+      if (raw !== null) {
+        try {
+          pending = parseReportCandidatePending(raw, authScope);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(pending))
+            throw new Error('Recovery changed.');
+        } catch {
+          if (previous)
+            return { reportCandidatePending: previous, reportCandidateRecovery: 'unavailable' };
+          storage.removeItem(REPORT_CANDIDATE_STORAGE_KEY);
+          if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== null)
+            throw new Error('Removal failed.');
+          pending = null;
+        }
+      }
+      if (pending && raw !== JSON.stringify(pending)) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(REPORT_CANDIDATE_STORAGE_KEY, saved);
+        if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== saved)
+          throw new Error('Readback failed.');
+      }
+      return { reportCandidatePending: pending, reportCandidateRecovery: 'ready' };
+    } catch {
+      return { reportCandidatePending: previous, reportCandidateRecovery: 'unavailable' };
+    }
+  }
+
+  function reportCandidateLaneClear() {
+    if (
+      state.reportCandidatePending ||
+      state.reportCandidateRecovery !== 'ready' ||
+      reportCandidateDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return false;
+    try {
+      if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) === null) return true;
+      emit({
+        ...restoreReportCandidate(scope()),
+        error: 'Resolve the saved report candidate before sending another command.',
+      });
+    } catch {
+      emit({
+        reportCandidateRecovery: 'unavailable',
+        error: 'Recheck candidate recovery before continuing.',
+      });
+    }
+    return false;
+  }
+
+  function reportCandidateOtherLanesReady() {
+    return (
+      reportContextOtherLanesReady({ association: false, binding: false, candidate: false }) &&
+      reportAssociationLaneClear({ binding: false, candidate: false }) &&
+      reportBindingLaneClear({ candidate: false }) &&
+      reportContextLaneClear()
+    );
+  }
+
+  function reportCandidateCurrent(base, epoch, caseEpoch, bindingDetail, metadataState = null) {
+    return (
+      epoch === generation &&
+      caseEpoch === caseGeneration &&
+      !checkExpiry() &&
+      manualSessionCurrent() &&
+      reportContextTarget()?.snapshot === base.snapshot &&
+      state.reportBindingDetail === bindingDetail &&
+      (!metadataState || state.reportCandidateMetadata === metadataState)
+    );
+  }
+
+  function candidateOperationTarget({ operation, replay = false, pending = null } = {}) {
+    const base = reportContextTarget();
+    const detailState = state.reportBindingDetail;
+    const binding = detailState.status === 'ready' ? detailState.value : null;
+    const row = state.reportBindings.selected;
+    if (!base || !binding || !row) return null;
+    const header = binding.header;
+    if (
+      header.binding_id !== row.binding_id ||
+      header.binding_digest !== row.binding_digest ||
+      header.snapshot_id !== base.scope.snapshot_id ||
+      header.content_digest !== base.scope.snapshot_content_digest
+    )
+      return null;
+    if (replay) {
+      if (
+        !pending ||
+        pending.binding_id !== header.binding_id ||
+        pending.binding_digest !== header.binding_digest ||
+        pending.snapshot_id !== base.scope.snapshot_id ||
+        pending.snapshot_content_digest !== base.scope.snapshot_content_digest ||
+        pending.report_context_id !== header.report_context_id ||
+        pending.context_revision_decimal !== header.report_context_revision_decimal ||
+        pending.report_type !== header.report_type
+      )
+        return null;
+    } else if (
+      state.reportBindings.status !== 'ready' ||
+      !state.reportBindings.items.includes(row) ||
+      header.schema_version !== '1.1' ||
+      header.binding_contract_version !== 'integrated-exact-binding-v2'
+    )
+      return null;
+    let metadata = null;
+    if (operation === 'ack') {
+      metadata =
+        state.reportCandidateMetadata.status === 'ready'
+          ? state.reportCandidateMetadata.value
+          : null;
+      if (!metadata) return null;
+    }
+    return { scope: base.scope, binding, metadata, snapshot: base.snapshot, header };
+  }
+
+  async function loadReportBindings(after = null, history = []) {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const base = reportContextTarget();
+    if (!base) return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const sequence = ++serial.reportBindings;
+    const current = () =>
+      epoch === generation &&
+      caseEpoch === caseGeneration &&
+      sequence === serial.reportBindings &&
+      reportContextCurrent(base, epoch, caseEpoch);
+    serial.reportBindingDetail++;
+    emit({
+      reportBindings: { ...evidencePage(), after, history, status: 'loading' },
+      reportBindingDetail: emptyApprovedAnalysisDetail(),
+    });
+    try {
+      const value = parseReportBindingPage(
+        await api(
+          `/cases/${base.scope.case_id}/reporting/report-bindings?limit=25${after ? `&after=${after}` : ''}`,
+          { limit: 1048576 },
+        ),
+        base.scope,
+      );
+      if (!current()) return;
+      if (after && value.items.some((item) => item.binding_id <= after))
+        throw new Error('Invalid binding order.');
+      emit({
+        reportBindings: {
+          ...value,
+          items: value.items.filter(
+            (item) =>
+              item.snapshot_id === base.scope.snapshot_id &&
+              item.content_digest === base.scope.snapshot_content_digest,
+          ),
+          after,
+          history,
+          status: 'ready',
+          error: '',
+          selected: null,
+        },
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        reportBindings: {
+          ...evidencePage(),
+          after,
+          history,
+          status: [403, 404].includes(error.status) ? 'unavailable' : 'error',
+          error: [403, 404].includes(error.status)
+            ? 'Report bindings are unavailable with current case access.'
+            : 'Unable to load report bindings. Retry to check current access.',
+        },
+      });
+    }
+  }
+
+  async function readReportBinding(row, { recovery = false } = {}) {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const base = reportContextTarget();
+    if (!base) return;
+    if (
+      row?.schema_version !== '1.1' ||
+      row?.binding_contract_version !== 'integrated-exact-binding-v2'
+    )
+      return;
+    if (
+      !recovery &&
+      (state.reportBindings.status !== 'ready' || !state.reportBindings.items.includes(row))
+    )
+      return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const sequence = ++serial.reportBindingDetail;
+    const current = () =>
+      sequence === serial.reportBindingDetail &&
+      reportContextCurrent(base, epoch, caseEpoch) &&
+      state.reportBindings.selected === row;
+    emit({
+      reportBindings: { ...state.reportBindings, selected: row },
+      reportBindingDetail: { ...emptyApprovedAnalysisDetail(), status: 'loading' },
+      reportCandidateMetadata: emptyApprovedAnalysisDetail(),
+      reportCandidatePreview: emptyApprovedAnalysisDetail(),
+    });
+    try {
+      const value = await api(reportBindingDetailPath(base.scope, row), {
+        limit: 3 * 1024 * 1024,
+        responseParser: (raw) => parseReportBindingDetail(raw, base.scope, row, base.snapshot),
+      });
+      if (current()) emit({ reportBindingDetail: { status: 'ready', value, error: '' } });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        reportBindingDetail: {
+          status: [403, 404].includes(error.status) ? 'unavailable' : 'error',
+          value: null,
+          error: [403, 404].includes(error.status)
+            ? 'The selected report binding is unavailable with current case access.'
+            : 'Unable to verify the selected report binding. Refresh and retry.',
+        },
+        reportCandidateMetadata: emptyApprovedAnalysisDetail(),
+        reportCandidatePreview: emptyApprovedAnalysisDetail(),
+        reportCandidateAcknowledgement: null,
+      });
+    }
+  }
+
+  function candidateArtifactId() {
+    return (
+      state.reportCandidateMetadata.value?.artifact_id ||
+      state.reportCandidateReceipt?.artifact_id ||
+      state.reportCandidatePending?.artifact_id ||
+      null
+    );
+  }
+
+  async function refreshReportCandidateMetadata() {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const base = reportContextTarget();
+    const detailState = state.reportBindingDetail;
+    const binding = detailState.status === 'ready' ? detailState.value : null;
+    const artifactId = candidateArtifactId();
+    if (!base || !binding || !artifactId) return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const sequence = ++serial.reportCandidateMetadata;
+    const current = () =>
+      sequence === serial.reportCandidateMetadata &&
+      reportCandidateCurrent(base, epoch, caseEpoch, detailState);
+    emit({
+      reportCandidateMetadata: { ...emptyApprovedAnalysisDetail(), status: 'loading' },
+      reportCandidatePreview: emptyApprovedAnalysisDetail(),
+      reportCandidateAcknowledgement: null,
+    });
+    const metadataState = state.reportCandidateMetadata;
+    try {
+      const value = await api(candidateMetadataPath(base.scope, artifactId), {
+        limit: 65536,
+        responseParser: (raw, _limit, headers) =>
+          parseReportCandidateMetadata(raw, base.scope, binding, headers),
+      });
+      if (
+        current() &&
+        state.reportCandidateMetadata === metadataState &&
+        value.binding_id === binding.header.binding_id &&
+        value.artifact_id === artifactId
+      )
+        emit({ reportCandidateMetadata: { status: 'ready', value, error: '' } });
+    } catch (error) {
+      if (!current() || state.reportCandidateMetadata !== metadataState) return;
+      if (error.status === 401) return expired();
+      emit({
+        reportCandidateMetadata: {
+          status: [403, 404].includes(error.status) ? 'unavailable' : 'error',
+          value: null,
+          error: [403, 404].includes(error.status)
+            ? 'Candidate metadata is unavailable with current case access.'
+            : 'Unable to verify candidate metadata. Refresh to check current state.',
+        },
+        reportCandidatePreview: emptyApprovedAnalysisDetail(),
+        reportCandidateAcknowledgement: null,
+      });
+    }
+  }
+
+  async function loadReportCandidatePreview() {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const base = reportContextTarget();
+    const detailState = state.reportBindingDetail;
+    const binding = detailState.status === 'ready' ? detailState.value : null;
+    const metadataState = state.reportCandidateMetadata;
+    const metadata = metadataState.status === 'ready' ? metadataState.value : null;
+    if (!base || !binding || !metadata) return;
+    if (metadata.status !== 'available' || metadata.integrity_outcome !== 'verified') {
+      emit({
+        reportCandidatePreview: {
+          status: 'unavailable',
+          value: null,
+          error: 'Only an available, verified candidate can be previewed.',
+        },
+      });
+      return;
+    }
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const sequence = ++serial.reportCandidatePreview;
+    const current = () =>
+      sequence === serial.reportCandidatePreview &&
+      reportCandidateCurrent(base, epoch, caseEpoch, detailState, metadataState);
+    const total = metadata.artifact_size_bytes;
+    const chunks = [];
+    const maxChunk = 65536;
+    const deadline = now() + 120000;
+    const path = `/cases/${base.scope.case_id}/integrated-exact-artifacts/${metadata.artifact_id}/preview`;
+    const etag = `"integrated-exact-v2.${metadata.revision_decimal}.${metadata.artifact_sha256}"`;
+    emit({
+      reportCandidatePreview: {
+        status: 'loading',
+        value: { received_bytes: 0, total_bytes: total },
+        error: '',
+      },
+      reportCandidateAcknowledgement: null,
+    });
+    try {
+      for (let start = 0; start < total; start += maxChunk) {
+        if (!current()) return;
+        if (now() >= deadline) throw new Error('Candidate preview request deadline exceeded.');
+        const end = Math.min(start + maxChunk, total) - 1;
+        const accepted = await api(path, {
+          method: 'GET',
+          headers: { Range: `bytes=${start}-${end}`, 'If-Match': etag },
+          limit: maxChunk,
+          status: 206,
+          binaryParser: (data, headers, status) => {
+            if (status !== 206)
+              throw new Error('Candidate preview response was not partial content.');
+            return parseCandidateChunk(data, headers, metadata, start, end);
+          },
+        });
+        if (!current()) return;
+        chunks.push(accepted);
+        emit({
+          reportCandidatePreview: {
+            status: 'loading',
+            value: { received_bytes: end + 1, total_bytes: total },
+            error: '',
+          },
+        });
+      }
+      if (!current()) return;
+      const data = await assembleCandidateChunks(chunks, metadata, hashBytes);
+      if (!current()) return;
+      emit({
+        reportCandidatePreview: {
+          status: 'ready',
+          value: {
+            bytes: data,
+            artifact_id: metadata.artifact_id,
+            artifact_sha256: metadata.artifact_sha256,
+            revision_decimal: metadata.revision_decimal,
+            verified: true,
+          },
+          error: '',
+        },
+        reportCandidateAcknowledgement: null,
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        reportCandidatePreview: {
+          status: [403, 404, 409, 412].includes(error.status) ? 'unavailable' : 'error',
+          value: null,
+          error: [403, 404, 409, 412].includes(error.status)
+            ? 'The candidate changed or is unavailable. Refresh metadata before loading bytes again.'
+            : 'Candidate bytes could not be verified. Refresh metadata before retrying.',
+        },
+        reportCandidateAcknowledgement: null,
+      });
+    }
+  }
+
+  async function sendReportCandidate(operation, replay = false, confirmed = false) {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      state.reportCandidateRecovery !== 'ready' ||
+      reportCandidateDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return;
+    let pending = state.reportCandidatePending;
+    if (replay !== !!pending || (!replay && !reportCandidateLaneClear())) return;
+    if (replay) {
+      try {
+        pending = parseReportCandidatePending(JSON.stringify(pending), scope());
+      } catch {
+        emit({
+          reportCandidateRecovery: 'unavailable',
+          error: 'Candidate recovery pins are invalid.',
+        });
+        return;
+      }
+      operation = pending.operation;
+    }
+    if (operation === 'ack' && confirmed !== true) {
+      emit({
+        error:
+          'Open and inspect the verified DOCX, then explicitly confirm inspection before acknowledgement.',
+        message: '',
+      });
+      return;
+    }
+    const base = reportContextTarget();
+    const detailState = state.reportBindingDetail;
+    const metadataState = state.reportCandidateMetadata;
+    const previewState = state.reportCandidatePreview;
+    const bindingPage = state.reportBindings;
+    if (!base) return;
+    const target = candidateOperationTarget({ operation, replay, pending });
+    if (!target) {
+      emit({ error: 'Open the exact guarded binding and candidate metadata before continuing.' });
+      return;
+    }
+    if (
+      operation === 'ack' &&
+      (previewState.status !== 'ready' ||
+        previewState.value?.verified !== true ||
+        previewState.value?.artifact_id !== target.metadata.artifact_id ||
+        previewState.value?.artifact_sha256 !== target.metadata.artifact_sha256 ||
+        previewState.value?.revision_decimal !== target.metadata.revision_decimal)
+    ) {
+      emit({
+        error: 'Load and inspect the complete verified candidate before acknowledging it.',
+        message: '',
+      });
+      return;
+    }
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const csrf = verifiedSessionCsrf;
+    const current = () =>
+      reportCandidateCurrent(
+        base,
+        epoch,
+        caseEpoch,
+        detailState,
+        operation === 'ack' ? metadataState : null,
+      ) &&
+      state.reportBindings === bindingPage &&
+      (operation !== 'ack' || state.reportCandidatePreview === previewState);
+    locked = true;
+    emit({
+      sending: true,
+      reportCandidateAcknowledgement: null,
+      error: '',
+      message:
+        operation === 'register'
+          ? 'Registering the exact candidate…'
+          : 'Acknowledging the inspected candidate…',
+    });
+    try {
+      if (!reportCandidateOtherLanesReady())
+        throw new Error('Resolve other saved commands before continuing with a candidate.');
+      if (state.selected?.state === 'archived') throw new Error('This case is archived.');
+      if (operation === 'register' && target.binding.header.recorded_status === 'retired')
+        throw new Error('Retired bindings cannot register a candidate.');
+      let command;
+      if (replay) {
+        if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== JSON.stringify(pending))
+          throw new Error('Original candidate recovery changed.');
+        command = await rebuildReportCandidateCommand(
+          pending,
+          target.scope,
+          {
+            binding: target.binding,
+            metadata: target.metadata,
+          },
+          hashBytes,
+        );
+      } else {
+        command = await prepareReportCandidateCommand(
+          target.scope,
+          { binding: target.binding, metadata: target.metadata },
+          operation,
+          randomUUID,
+          hashBytes,
+        );
+        if (!current()) return;
+        if (
+          !reportCandidateOtherLanesReady() ||
+          storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== null
+        )
+          throw new Error('Recovery changed while preparing the candidate command.');
+        pending = command.pending;
+        const saved = JSON.stringify(pending);
+        emit({ reportCandidatePending: pending });
+        if (!current()) return;
+        storage.setItem(REPORT_CANDIDATE_STORAGE_KEY, saved);
+        if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== saved)
+          throw new Error('Candidate recovery readback failed.');
+      }
+      if (!current()) return;
+      if (
+        !reportCandidateOtherLanesReady() ||
+        storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== JSON.stringify(pending)
+      )
+        throw new Error('Candidate recovery changed before sending.');
+      const receipt = await api(command.path, {
+        method: 'POST',
+        body: command.body,
+        limit: 65536,
+        requestTimeoutMs: operation === 'register' ? 90000 : 20000,
+        headers: { ...command.headers, 'X-CSRF-Token': csrf },
+        responseParser: (raw) =>
+          parseReportCandidateReceipt(
+            raw,
+            target.scope,
+            {
+              binding: target.binding,
+              metadata: target.metadata,
+            },
+            pending,
+          ),
+      });
+      if (!current()) return;
+      if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== JSON.stringify(pending))
+        throw new Error('The receipt arrived but original candidate recovery changed.');
+      storage.removeItem(REPORT_CANDIDATE_STORAGE_KEY);
+      if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== null)
+        throw new Error('The receipt arrived but candidate recovery could not be removed.');
+      emit({
+        reportCandidatePending: null,
+        reportCandidateRecovery: 'ready',
+        ...(operation === 'register'
+          ? {
+              reportCandidateReceipt: receipt,
+              reportCandidateMetadata: { status: 'ready', value: receipt, error: '' },
+              reportCandidatePreview: emptyApprovedAnalysisDetail(),
+            }
+          : { reportCandidateAcknowledgement: receipt }),
+        error: '',
+        message:
+          operation === 'register'
+            ? 'Candidate registered. Refresh its metadata before previewing bytes.'
+            : 'Candidate acknowledgement recorded. Final export remains a separate action.',
+      });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        ...([403, 404, 409, 412].includes(error.status)
+          ? {
+              reportCandidateMetadata: emptyApprovedAnalysisDetail(),
+              reportCandidatePreview: emptyApprovedAnalysisDetail(),
+              reportCandidateAcknowledgement: null,
+            }
+          : {}),
+        reportCandidateRecovery: state.reportCandidatePending
+          ? state.reportCandidateRecovery
+          : 'ready',
+        error: [403, 404].includes(error.status)
+          ? 'The candidate operation is unavailable with current case access.'
+          : error.status === 409 || error.status === 412
+            ? 'The candidate changed or conflicted. Keep the original command, refresh guarded state, then replay or discard explicitly.'
+            : 'The candidate operation was not confirmed. Keep its original recovery and replay explicitly after restoring the exact inputs.',
+        message: state.reportCandidatePending
+          ? 'The original candidate command is retained. Reopen its exact binding and metadata before replay.'
+          : '',
+      });
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
+  async function openReportCandidateRecovery() {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const pending = state.reportCandidatePending;
+    if (!pending || state.reportCandidateRecovery !== 'ready') return;
+    const base = reportContextTarget();
+    if (
+      !base ||
+      pending.workspace_id !== base.scope.workspace_id ||
+      pending.customer_id !== base.scope.customer_id ||
+      pending.case_id !== base.scope.case_id ||
+      pending.snapshot_id !== base.scope.snapshot_id ||
+      pending.snapshot_content_digest !== base.scope.snapshot_content_digest
+    ) {
+      emit({
+        error: 'Select the original case and approved snapshot before opening candidate recovery.',
+        message: '',
+      });
+      return;
+    }
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    let sequence = serial.reportBindingDetail;
+    try {
+      const checked = parseReportCandidatePending(JSON.stringify(pending), base.scope);
+      const rowOrPending = {
+        ...checked,
+        binding_id: checked.binding_id,
+        binding_digest: checked.binding_digest,
+      };
+      serial.reportBindingDetail++;
+      emit({
+        reportBindings: { ...state.reportBindings, selected: rowOrPending },
+        reportBindingDetail: { ...emptyApprovedAnalysisDetail(), status: 'loading' },
+        reportCandidateMetadata: emptyApprovedAnalysisDetail(),
+        reportCandidatePreview: emptyApprovedAnalysisDetail(),
+        reportCandidateAcknowledgement: null,
+      });
+      sequence = serial.reportBindingDetail;
+      const value = await api(reportBindingDetailPath(base.scope, checked), {
+        limit: 3 * 1024 * 1024,
+        responseParser: (raw) => parseReportBindingDetail(raw, base.scope, checked, base.snapshot),
+      });
+      if (
+        epoch !== generation ||
+        caseEpoch !== caseGeneration ||
+        sequence !== serial.reportBindingDetail ||
+        !reportContextCurrent(base, epoch, caseEpoch) ||
+        state.reportCandidatePending !== pending
+      )
+        return;
+      emit({
+        reportBindingDetail: { status: 'ready', value, error: '' },
+        reportCandidateReceipt: state.reportCandidateReceipt,
+      });
+      if (pending.operation === 'ack') await refreshReportCandidateMetadata();
+    } catch (error) {
+      if (
+        epoch !== generation ||
+        caseEpoch !== caseGeneration ||
+        sequence !== serial.reportBindingDetail ||
+        !reportContextCurrent(base, epoch, caseEpoch) ||
+        state.reportCandidatePending !== pending
+      )
+        return;
+      if (error.status === 401) return expired();
+      emit({
+        reportBindingDetail: {
+          status: [403, 404].includes(error.status) ? 'unavailable' : 'error',
+          value: null,
+          error: [403, 404].includes(error.status)
+            ? 'The original binding is unavailable with current case access.'
+            : 'Unable to verify the original binding. Recheck recovery and retry.',
+        },
+        reportCandidateMetadata: emptyApprovedAnalysisDetail(),
+        reportCandidatePreview: emptyApprovedAnalysisDetail(),
+      });
+    }
   }
 
   function reportBindingTarget({ replay = false, pending = null } = {}) {
@@ -3435,6 +4172,9 @@ export function createWorkspaceController({
       const bindingRecovered = clearRecoveryRequired
         ? { reportBindingPending: null, reportBindingRecovery: 'unavailable' }
         : restoreReportBinding(selectedScope);
+      const candidateRecovered = clearRecoveryRequired
+        ? { reportCandidatePending: null, reportCandidateRecovery: 'unavailable' }
+        : restoreReportCandidate(selectedScope);
       emit({
         context,
         session,
@@ -3448,6 +4188,7 @@ export function createWorkspaceController({
         ...contextRecovered,
         ...associationRecovered,
         ...bindingRecovered,
+        ...candidateRecovered,
         auth: 'ready',
         message,
         error: '',
@@ -4001,6 +4742,69 @@ export function createWorkspaceController({
       if (clearRecoveryRequired) return connect();
       emit({ ...restoreReportContext(scope()), error: '', message: '' });
     },
+    refreshReportBindings() {
+      return loadReportBindings(state.reportBindings.after, state.reportBindings.history);
+    },
+    nextReportBindings() {
+      const p = state.reportBindings;
+      if (p.status === 'ready' && p.next_after)
+        return loadReportBindings(p.next_after, [...p.history, p.after].slice(-1000));
+    },
+    previousReportBindings() {
+      const p = state.reportBindings;
+      if (['ready', 'error', 'unavailable'].includes(p.status) && p.history.length)
+        return loadReportBindings(p.history.at(-1), p.history.slice(0, -1));
+    },
+    openReportBinding(row) {
+      return readReportBinding(row);
+    },
+    closeReportBinding() {
+      if (locked) return;
+      serial.reportBindingDetail++;
+      emit({
+        reportBindings: { ...state.reportBindings, selected: null },
+        reportBindingDetail: emptyApprovedAnalysisDetail(),
+      });
+    },
+    prepareReportCandidate() {
+      return sendReportCandidate('register');
+    },
+    replayReportCandidate(confirmed = false) {
+      return sendReportCandidate(state.reportCandidatePending?.operation, true, confirmed);
+    },
+    acknowledgeReportCandidate(confirmed = false) {
+      return sendReportCandidate('ack', false, confirmed);
+    },
+    refreshReportCandidateMetadata,
+    loadReportCandidatePreview,
+    openReportCandidateRecovery,
+    discardReportCandidate() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      reportCandidateDiscardRequired = true;
+      try {
+        storage.removeItem(REPORT_CANDIDATE_STORAGE_KEY);
+        if (storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== null)
+          throw new Error('Removal failed.');
+        reportCandidateDiscardRequired = false;
+        emit({
+          reportCandidatePending: null,
+          reportCandidateRecovery: 'ready',
+          error: '',
+          message:
+            'Local candidate recovery discarded. Refresh the server state before continuing.',
+        });
+      } catch {
+        emit({
+          reportCandidateRecovery: 'unavailable',
+          error: 'Candidate recovery could not be removed. Recheck storage.',
+        });
+      }
+    },
+    recheckReportCandidateStorage() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      if (clearRecoveryRequired) return connect();
+      emit({ ...restoreReportCandidate(scope()), error: '', message: '' });
+    },
     refreshApprovedAnalyses() {
       const page = state.approvedAnalyses;
       return loadApprovedAnalyses(page.after, page.history);
@@ -4240,6 +5044,8 @@ export function createWorkspaceController({
         reportAssociationRecovery: 'unknown',
         reportBindingPending: null,
         reportBindingRecovery: 'unknown',
+        reportCandidatePending: null,
+        reportCandidateRecovery: 'unknown',
         pending: null,
         recovery: 'unknown',
         message: '',

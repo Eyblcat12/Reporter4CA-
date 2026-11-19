@@ -1602,3 +1602,334 @@ describe('association and binding recovery lane', () => {
     expect(contextState(h).reportBindingPending).not.toBeNull();
   });
 });
+
+function candidateControllerFixture() {
+  const snapshot = bindingSnapshotFixture(),
+    context = reportContextFixture();
+  const association = associationFixture(snapshot, 'accepted');
+  const binding = {
+    schema_version: '1.1',
+    binding_id: id(120),
+    workspace_id: workspace,
+    customer_id: customer,
+    report_context_id: id(86),
+    report_context_revision: 1,
+    snapshot_refs: [
+      {
+        snapshot_id: snapshot.row.snapshot_id,
+        case_id: id(10),
+        content_digest: snapshot.row.content_digest,
+      },
+    ],
+    output_mode: 'integrated',
+    audience: 'internal',
+    report_type: 'full',
+    asset_links: [
+      {
+        snapshot_id: snapshot.row.snapshot_id,
+        asset_id: id(87),
+        relation: 'relevant_to',
+        supporting_citation_ids: association.detail.supporting_citation_ids,
+        reviewer_id: id(6),
+        association_decision_id: id(95),
+      },
+    ],
+    selection: [
+      {
+        snapshot_id: snapshot.row.snapshot_id,
+        selected_claim_ids: snapshot.body.claims.map((v) => v.id),
+        selected_indicator_ids: [],
+        selected_citation_ids: snapshot.body.citations.map((v) => v.id),
+        narrative_variant_id: null,
+        omissions: snapshot.body.narrative_variants.map((v) => ({
+          kind: 'variant',
+          id: v.variant_id,
+          reason: 'Explicit omission for this view',
+        })),
+      },
+    ],
+    include_case_appendix: false,
+    template_identity: bindingCatalog().items[0].template_identity,
+    renderer_contract_version: '1.1',
+    language: snapshot.body.language,
+    attribution_policy_refs: [],
+    context_narratives: [],
+    context_approval: null,
+    binding_contract_version: 'integrated-exact-binding-v2',
+    inventory_context_digest: context.header.context_digest,
+    authority_digest: context.header.authority_digest,
+  };
+  const header = {
+    binding_id: id(120),
+    report_context_id: id(86),
+    revision_decimal: '1',
+    report_context_revision_decimal: '1',
+    current_context_revision_decimal: '1',
+    binding_digest: sha256(binding),
+    recorded_status: 'proposed',
+    snapshot_id: snapshot.row.snapshot_id,
+    content_digest: snapshot.row.content_digest,
+    schema_version: '1.1',
+    binding_contract_version: 'integrated-exact-binding-v2',
+    report_type: 'full',
+  };
+  // Binary transport fixture only; document rendering has separate integration coverage.
+  const payload = new Uint8Array([0x50, 0x4b, 0, 0xff, 13, 10]);
+  const metadata = {
+    artifact_id: id(130),
+    requester_id: id(5),
+    binding_id: id(120),
+    binding_digest: header.binding_digest,
+    report_context_id: id(86),
+    context_revision: 1,
+    inventory_context_digest: binding.inventory_context_digest,
+    authority_digest: binding.authority_digest,
+    snapshot_id: snapshot.row.snapshot_id,
+    snapshot_content_digest: snapshot.row.content_digest,
+    report_type: 'full',
+    template_identity: binding.template_identity,
+    artifact_sha256: createHash('sha256').update(payload).digest('hex'),
+    artifact_size_bytes: payload.length,
+    manifest_digest: 'a'.repeat(64),
+    render_request_digest: 'b'.repeat(64),
+    projection_digest: 'c'.repeat(64),
+    candidate_only: true,
+    release_certified: false,
+    scope: context.detail.scope,
+    created_at: '2027-01-01T00:00:00Z',
+    status: 'available',
+    revision: 1,
+    cancel_generation: 0,
+    deletion_epoch: 0,
+    integrity_outcome: 'verified',
+    expires_at: '2028-01-01T00:00:00Z',
+  };
+  const etag = '"integrated-exact-v2.1.' + metadata.artifact_sha256 + '"';
+  const indexPath = '/cases/' + id(10) + '/reporting/report-bindings?limit=25';
+  const detailPath =
+    '/cases/' +
+    id(10) +
+    '/reporting/report-bindings/' +
+    id(120) +
+    '?binding_digest=' +
+    header.binding_digest;
+  const artifactPath = '/cases/' + id(10) + '/integrated-exact-artifacts/' + id(130);
+  const registerPath = '/cases/' + id(10) + '/integrated-exact-artifacts';
+  const privateResponse = () => {
+    const r = response(metadata);
+    r.headers.set('cache-control', 'no-store');
+    r.headers.set('etag', etag);
+    return r;
+  };
+  const chunk = () => {
+    const r = response(null, 206, payload);
+    r.headers = new Headers({
+      'content-type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'cache-control': 'no-store',
+      etag,
+      'content-range': 'bytes 0-5/6',
+      'content-length': '6',
+    });
+    return r;
+  };
+  const ack = (requestId) => {
+    const {
+      requester_id,
+      created_at,
+      status,
+      revision,
+      cancel_generation,
+      deletion_epoch,
+      integrity_outcome,
+      expires_at,
+      ...pins
+    } = metadata;
+    void requester_id;
+    void created_at;
+    void status;
+    void cancel_generation;
+    void deletion_epoch;
+    void integrity_outcome;
+    void expires_at;
+    return {
+      ...pins,
+      acknowledgement_id: id(131),
+      principal_id: id(5),
+      artifact_revision: revision,
+      request_id: requestId,
+      acknowledged_at: '2027-01-01T00:00:00Z',
+      authorization_deadline: '2027-01-01T01:00:00Z',
+      policy_epoch: 1,
+      contract_version: 'artifact.integrated_exact.preview_ack.v2',
+      statement: 'acknowledge-exact-integrated-candidate-v2',
+    };
+  };
+  const route = (path) => {
+    if (path === indexPath)
+      return response({
+        contract_version: 'case-report-binding-index-page-v1',
+        scope: context.detail.scope,
+        items: [header],
+        next_after: null,
+      });
+    if (path === detailPath)
+      return response({
+        contract_version: 'case-report-binding-detail-v1',
+        scope: context.detail.scope,
+        header,
+        binding,
+      });
+    if (path === artifactPath + '/metadata') return privateResponse();
+    if (path === artifactPath + '/preview') return chunk();
+    return undefined;
+  };
+  return {
+    snapshot,
+    context,
+    header,
+    binding,
+    payload,
+    metadata,
+    etag,
+    indexPath,
+    detailPath,
+    artifactPath,
+    registerPath,
+    privateResponse,
+    chunk,
+    ack,
+    route,
+  };
+}
+async function openCandidateBinding(h) {
+  await selected(h);
+  await openForContext(h);
+  await h.controller.refreshReportBindings();
+  const row = contextState(h).reportBindings.items[0];
+  expect(row).toBeDefined();
+  await h.controller.openReportBinding(row);
+  expect(contextState(h).reportBindingDetail.status).toBe('ready');
+}
+describe('exact report candidate controller', () => {
+  it('registers only explicitly, verifies binary bytes, and requires inspection before ACK including a historical receipt', async () => {
+    const h = harness(),
+      f = candidateControllerFixture(),
+      posts = [];
+    useApprovedFixtures(
+      h,
+      (path, init) => {
+        if (init.method === 'POST') {
+          posts.push({ path, body: init.body, headers: init.headers });
+          if (path === f.registerPath) return response(f.metadata);
+          if (path === f.artifactPath + '/preview-acknowledgements')
+            return response(f.ack(id(999)));
+        }
+        return f.route(path);
+      },
+      [f.snapshot],
+    );
+    await openCandidateBinding(h);
+    expect(posts).toHaveLength(0);
+    expect(contextState(h).reportCandidateRecovery).toBe('ready');
+    await h.controller.prepareReportCandidate();
+    expect(posts).toHaveLength(1);
+    expect(contextState(h).reportCandidatePending).toBeNull();
+    expect(contextState(h).reportCandidateMetadata.status).toBe('ready');
+    await h.controller.acknowledgeReportCandidate(true);
+    expect(posts).toHaveLength(1);
+    await h.controller.refreshReportCandidateMetadata();
+    await h.controller.loadReportCandidatePreview();
+    expect(contextState(h).reportCandidatePreview.value.bytes).toEqual(f.payload);
+    expect(contextState(h).reportCandidatePreview.value.verified).toBe(true);
+    const read = h.fetcher.mock.calls.find(([path]) => path === f.artifactPath + '/preview');
+    expect(read[1].headers.Range).toBe('bytes=0-5');
+    expect(read[1].headers['If-Match']).toBe(f.etag);
+    await h.controller.acknowledgeReportCandidate(false);
+    expect(posts).toHaveLength(1);
+    await h.controller.acknowledgeReportCandidate(true);
+    expect(posts).toHaveLength(2);
+    expect(contextState(h).error).toBe('');
+    expect(contextState(h).reportCandidatePending).toBeNull();
+    expect(contextState(h).reportCandidateAcknowledgement.request_id).toBe(id(999));
+    for (const post of posts) {
+      expect(post.headers['Idempotency-Key']).toBe(post.headers['X-Request-ID']);
+      if (post.path === f.registerPath)
+        expect(JSON.parse(post.body).request_id).toBe(post.headers['X-Request-ID']);
+    }
+    expect(h.data.has('report-candidate-pending-v1')).toBe(false);
+  });
+  it('recovers a lost registration with exact body and key and keeps its slot when binding recovery is discarded', async () => {
+    const h = harness(),
+      f = candidateControllerFixture(),
+      posts = [];
+    useApprovedFixtures(
+      h,
+      (path, init) => {
+        if (path === f.registerPath) {
+          posts.push(init);
+          if (posts.length === 1) throw Error('Synthetic response loss');
+          return response(f.metadata);
+        }
+        return f.route(path);
+      },
+      [f.snapshot],
+    );
+    await openCandidateBinding(h);
+    await h.controller.prepareReportCandidate();
+    const saved = h.data.get('report-candidate-pending-v1');
+    expect(saved).toBeTruthy();
+    expect(saved).not.toContain('asset_links');
+    h.controller.discardReportBinding();
+    expect(h.data.get('report-candidate-pending-v1')).toBe(saved);
+    await h.controller.connect();
+    expect(JSON.stringify(contextState(h).reportCandidatePending)).toBe(saved);
+    await h.controller.select(contextState(h).cases.items[0]);
+    await openForContext(h);
+    await h.controller.openReportCandidateRecovery();
+    expect(contextState(h).reportBindingDetail.status).toBe('ready');
+    await h.controller.prepareReportCandidate();
+    expect(posts).toHaveLength(1);
+    await h.controller.replayReportCandidate();
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toBe(posts[0].body);
+    expect(posts[1].headers['Idempotency-Key']).toBe(posts[0].headers['Idempotency-Key']);
+    expect(contextState(h).reportCandidatePending).toBeNull();
+  });
+  it('ignores a late preview after changing the approved snapshot and clears ACK and bytes after metadata denial', async () => {
+    const h = harness(),
+      f = candidateControllerFixture(),
+      waiting = deferred();
+    let late = false,
+      deny = false;
+    useApprovedFixtures(
+      h,
+      (path) => {
+        if (path === f.registerPath) return response(f.metadata);
+        if (path === f.artifactPath + '/metadata' && deny) return response({}, 403);
+        if (path === f.artifactPath + '/preview' && late) return waiting.promise;
+        return f.route(path);
+      },
+      [f.snapshot, approvedFixture(41)],
+    );
+    await openCandidateBinding(h);
+    await h.controller.prepareReportCandidate();
+    await h.controller.refreshReportCandidateMetadata();
+    await h.controller.loadReportCandidatePreview();
+    expect(contextState(h).reportCandidatePreview.status).toBe('ready');
+    deny = true;
+    await h.controller.refreshReportCandidateMetadata();
+    expect(contextState(h).reportCandidateMetadata.status).toBe('unavailable');
+    expect(contextState(h).reportCandidatePreview.value).toBeNull();
+    expect(contextState(h).reportCandidateAcknowledgement).toBeNull();
+    deny = false;
+    await h.controller.refreshReportCandidateMetadata();
+    late = true;
+    const reading = h.controller.loadReportCandidatePreview();
+    await h.controller.openApprovedAnalysis(approvedRow(h, 1));
+    waiting.resolve(f.chunk());
+    await reading;
+    expect(contextState(h).reportCandidatePreview.status).toBe('idle');
+    expect(contextState(h).reportCandidateMetadata.value).toBeNull();
+    expect(contextState(h).reportCandidateReceipt).toBeNull();
+  });
+});
