@@ -15,8 +15,19 @@ export function reportAssociationRecoveryBlocks(state) {
   );
 }
 
+export function reportBindingRecoveryBlocks(state) {
+  return (
+    !!state.reportBindingPending ||
+    (state.reportBindingRecovery != null && state.reportBindingRecovery !== 'ready')
+  );
+}
+
 export function reportWorkspaceRecoveryBlocks(state) {
-  return reportContextRecoveryBlocks(state) || reportAssociationRecoveryBlocks(state);
+  return (
+    reportContextRecoveryBlocks(state) ||
+    reportAssociationRecoveryBlocks(state) ||
+    reportBindingRecoveryBlocks(state)
+  );
 }
 
 export const uuid = (v) =>

@@ -1,5 +1,5 @@
 import React from 'react';
-import { reportContextRecoveryBlocks } from './protocol.js';
+import { reportContextRecoveryBlocks, reportBindingRecoveryBlocks } from './protocol.js';
 
 const relations = [
   ['relevant_to', 'Relevant to'],
@@ -265,7 +265,8 @@ export function ReportAssociationPanel({ state, controller }) {
     state.selected?.state === 'archived' ||
     state.reportAssociationRecovery !== 'ready' ||
     !pendingMatches ||
-    reportContextRecoveryBlocks(state);
+    reportContextRecoveryBlocks(state) ||
+    reportBindingRecoveryBlocks(state);
   const rows = (page.items ?? []).filter(
     (item) =>
       item.snapshot_id === snapshot?.snapshot_id &&

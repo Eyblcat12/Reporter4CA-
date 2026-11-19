@@ -372,7 +372,8 @@ footer {
 }
 
 .review-actions textarea,
-.association-panel textarea {
+.association-panel textarea,
+.binding-panel textarea {
   width: 100%;
   font: inherit;
   color: var(--text);
@@ -393,5 +394,8 @@ footer {
 }
 
 .association-panel {
+  overflow-wrap: anywhere;
+}
+.binding-panel {
   overflow-wrap: anywhere;
 }

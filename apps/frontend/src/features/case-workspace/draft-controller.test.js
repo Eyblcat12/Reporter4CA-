@@ -185,6 +185,7 @@ function harness(options = {}) {
     now: () => clock,
     randomUUID: () => id(fixtureId++),
     events: options.events ?? null,
+    hashBytes: options.hashBytes,
   });
   active.push(controller);
   return {
@@ -1340,5 +1341,264 @@ describe('report asset association', () => {
     expect(contextState(h).reportAssociations.items).toEqual([]);
     expect(contextState(h).reportAssociationDetail.value).toBeNull();
     expect(approvedState(h).value.snapshot_id).toBe(other.row.snapshot_id);
+  });
+});
+
+function bindingSnapshotFixture() {
+  const result = approvedFixture();
+  result.body.schema_version = '1.1';
+  result.body.canonicalization_profile = 'analysis-nfc-capsules-v1';
+  result.row.schema_version = '1.1';
+  result.body.indicators = [];
+  const { snapshot_id, created_at, review, ...content } = result.body;
+  review.draft_digest = sha256(content);
+  review.evidence_set_digest = sha256(
+    [...content.citations].sort((a, b) => a.id.localeCompare(b.id)),
+  );
+  result.row.content_digest = sha256(result.body);
+  expect(snapshot_id).toBe(result.row.snapshot_id);
+  expect(created_at).toBeTruthy();
+  return result;
+}
+const bindingCatalog = () => ({
+  contract_version: 'case-integrated-template-catalog-v1',
+  scope: reportContextFixture().detail.scope,
+  items: ['full', 'server_only', 'client_only'].map((report_type) => ({
+    report_type,
+    template_identity: {
+      kind: 'default',
+      template_key: 'integrated-exact-' + report_type + '-v2',
+      template_sha256: sha256(report_type),
+      pack_id: null,
+      pack_version: null,
+      renderer_version: 'integrated-exact-v2',
+    },
+  })),
+});
+const bindingTemplatePath = `/cases/${id(10)}/reporting/integrated-templates`;
+const bindingPostPath = `${contextCreatePath}/${id(86)}/bindings`;
+const bindingInput = {
+  report_type: 'full',
+  audience: 'internal',
+  language: source.language,
+  variant_omission_reason: 'Explicit full approved content selected',
+};
+const bindingReceipt = {
+  binding_id: id(120),
+  report_context_id: id(86),
+  binding_digest: 'f'.repeat(64),
+  revision: 1,
+  status: 'proposed',
+};
+
+async function selectBindingInputs(h) {
+  await selected(h);
+  await openForContext(h);
+  await openAssociationContext(h);
+  await h.controller.refreshReportTemplates();
+  await h.controller.refreshReportAssociations();
+  await h.controller.openReportAssociation(listedAssociation(h));
+  h.controller.addReportBindingAssociation();
+}
+describe('report binding workspace', () => {
+  it('creates a pinned full binding with all approved content and preserves the open snapshot', async () => {
+    const h = harness(),
+      snapshot = bindingSnapshotFixture(),
+      context = reportContextFixture();
+    const association = associationFixture(snapshot, 'accepted'),
+      posts = [];
+    useApprovedFixtures(
+      h,
+      (path, init) => {
+        if (path === contextIndexPath) return response(contextPage([context.header]));
+        if (path === contextViewPath(context)) return response(context.detail);
+        if (path === bindingTemplatePath) return response(bindingCatalog());
+        if (path === associationIndex) return response(associationPage([association.header]));
+        if (path === associationDetail(association)) return response(association.detail);
+        if (path === bindingPostPath) {
+          posts.push(init);
+          return response(bindingReceipt);
+        }
+        return undefined;
+      },
+      [snapshot],
+    );
+    await selectBindingInputs(h);
+    expect(contextState(h).reportBindingAssociations).toHaveLength(1);
+    await h.controller.createReportBinding(bindingInput);
+    expect(posts).toHaveLength(1);
+    const command = JSON.parse(posts[0].body);
+    expect(command).toMatchObject({
+      contract_version: 'binding.integrated.create.v2',
+      report_context_id: id(86),
+      context_revision: 1,
+      expected_authority_digest: context.header.authority_digest,
+      snapshot_id: id(40),
+      expected_content_digest: snapshot.row.content_digest,
+      association_decision_ids: [id(95)],
+      report_type: 'full',
+      requested_template_identity: bindingCatalog().items[0].template_identity,
+      selection: {
+        snapshot_id: id(40),
+        selected_claim_ids: snapshot.body.claims.map((v) => v.id),
+        selected_indicator_ids: [],
+        selected_citation_ids: snapshot.body.citations.map((v) => v.id),
+      },
+    });
+    expect(contextState(h).reportBindingPending).toBeNull();
+    expect(contextState(h).reportBindingReceipt).toMatchObject({
+      binding_id: id(120),
+      revision_decimal: '1',
+    });
+    expect(approvedState(h).value.snapshot_id).toBe(id(40));
+    expect(contextState(h).reportContextDetail.value.report_context_id).toBe(id(86));
+  });
+  it('retains original binding recovery through reconnect and blocks other mutations until exact replay', async () => {
+    const h = harness(),
+      snapshot = bindingSnapshotFixture(),
+      context = reportContextFixture();
+    const association = associationFixture(snapshot, 'accepted'),
+      posts = [];
+    useApprovedFixtures(
+      h,
+      (path, init) => {
+        if (path === contextIndexPath) return response(contextPage([context.header]));
+        if (path === contextViewPath(context)) return response(context.detail);
+        if (path === bindingTemplatePath) return response(bindingCatalog());
+        if (path === associationIndex) return response(associationPage([association.header]));
+        if (path === associationDetail(association)) return response(association.detail);
+        if (path === bindingPostPath) {
+          posts.push({ body: init.body, headers: init.headers });
+          if (posts.length === 1) throw Error('Lost successful binding response');
+          return response(bindingReceipt);
+        }
+        return undefined;
+      },
+      [snapshot],
+    );
+    await selectBindingInputs(h);
+    await h.controller.createReportBinding(bindingInput);
+    expect(posts).toHaveLength(1);
+    expect(contextState(h).reportBindingPending).not.toBeNull();
+    expect([...h.data.values()].join('\n')).not.toContain(bindingInput.variant_omission_reason);
+    await h.controller.saveReportContext(contextInput(context));
+    expect(h.fetcher.mock.calls.map(([path]) => path)).not.toContain(contextSavePath(context));
+    await selectBindingInputs(h);
+    await h.controller.replayReportBinding({ ...bindingInput, audience: 'customer' });
+    expect(posts).toHaveLength(1);
+    await h.controller.replayReportBinding(bindingInput);
+    expect(posts).toEqual([posts[0], posts[0]]);
+    expect(contextState(h).reportBindingPending).toBeNull();
+    expect(contextState(h).reportBindingReceipt.binding_id).toBe(id(120));
+  });
+  it('discards binding choices and ignores an old catalog response when approved selection changes', async () => {
+    const h = harness(),
+      snapshot = bindingSnapshotFixture(),
+      context = reportContextFixture(),
+      wait = deferred();
+    const association = associationFixture(snapshot, 'accepted');
+    let delay = false;
+    useApprovedFixtures(
+      h,
+      (path) => {
+        if (path === contextIndexPath) return response(contextPage([context.header]));
+        if (path === contextViewPath(context)) return response(context.detail);
+        if (path === bindingTemplatePath) return delay ? wait.promise : response(bindingCatalog());
+        if (path === associationIndex) return response(associationPage([association.header]));
+        if (path === associationDetail(association)) return response(association.detail);
+        return undefined;
+      },
+      [snapshot, approvedFixture(41)],
+    );
+    await selectBindingInputs(h);
+    expect(contextState(h).reportBindingAssociations).toHaveLength(1);
+    delay = true;
+    const reading = h.controller.refreshReportTemplates();
+    await h.controller.openApprovedAnalysis(approvedRow(h, 1));
+    wait.resolve(response(bindingCatalog()));
+    await reading;
+    expect(contextState(h).reportBindingAssociations).toEqual([]);
+    expect(contextState(h).reportTemplates.value).toBeNull();
+    expect(approvedState(h).value.snapshot_id).toBe(id(41));
+  });
+});
+
+const bindingRecoveryRecord = () => ({
+  contract_version: 'report-binding-pending-v1',
+  origin: 'https://workspace.test',
+  workspace_id: workspace,
+  principal_id: id(5),
+  customer_id: customer,
+  case_id: id(10),
+  snapshot_id: id(40),
+  snapshot_content_digest: approvedFixture().row.content_digest,
+  report_context_id: id(86),
+  context_revision_decimal: '1',
+  context_digest: reportContextFixture().header.context_digest,
+  context_authority_digest: reportContextFixture().header.authority_digest,
+  decision_set_sha256: 'a'.repeat(64),
+  report_type: 'full',
+  template_identity_sha256: 'b'.repeat(64),
+  request_id: id(121),
+  idempotency_key: id(122),
+  body_sha256: 'c'.repeat(64),
+});
+describe('association and binding recovery lane', () => {
+  it('blocks association replay when binding recovery appeared after the first submission', async () => {
+    const h = harness(),
+      f = reportContextFixture(),
+      a = associationFixture(),
+      posts = [];
+    useApprovedFixtures(h, (path, init) => {
+      if (path === contextIndexPath) return response(contextPage([f.header]));
+      if (path === contextViewPath(f)) return response(f.detail);
+      if (path === associationCreate) {
+        posts.push(init.body);
+        throw Error('Synthetic response loss');
+      }
+      return undefined;
+    });
+    await selected(h);
+    await openForContext(h);
+    await openAssociationContext(h);
+    await h.controller.proposeReportAssociation(a.proposalInput);
+    expect(posts).toHaveLength(1);
+    h.data.set('report-binding-pending-v1', JSON.stringify(bindingRecoveryRecord()));
+    await h.controller.replayReportAssociation(a.proposalInput);
+    expect(posts).toHaveLength(1);
+    expect(contextState(h).reportAssociationPending).not.toBeNull();
+    expect(contextState(h).reportBindingPending).not.toBeNull();
+  });
+  it('rechecks the binding recovery slot after asynchronous association preparation', async () => {
+    let inject = false,
+      h;
+    h = harness({
+      hashBytes: async (value) => {
+        if (inject) {
+          h.data.set('report-binding-pending-v1', JSON.stringify(bindingRecoveryRecord()));
+          inject = false;
+        }
+        return createHash('sha256').update(value).digest('hex');
+      },
+    });
+    const f = reportContextFixture(),
+      a = associationFixture(),
+      posts = [];
+    useApprovedFixtures(h, (path, init) => {
+      if (path === contextIndexPath) return response(contextPage([f.header]));
+      if (path === contextViewPath(f)) return response(f.detail);
+      if (path === associationCreate) {
+        posts.push(init.body);
+        return response(a.receipt);
+      }
+      return undefined;
+    });
+    await selected(h);
+    await openForContext(h);
+    await openAssociationContext(h);
+    inject = true;
+    await h.controller.proposeReportAssociation(a.proposalInput);
+    expect(posts).toHaveLength(0);
+    expect(contextState(h).reportBindingPending).not.toBeNull();
   });
 });

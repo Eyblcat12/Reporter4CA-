@@ -44,6 +44,8 @@ const sourcePaths = [
     'ReportContextPanel.jsx',
     'report-association-protocol.js',
     'ReportAssociationPanel.jsx',
+    'report-binding-protocol.js',
+    'ReportBindingPanel.jsx',
   ].map((name) => `src/features/case-workspace/${name}`),
 ].sort();
 const inventory = async (base, names) =>
