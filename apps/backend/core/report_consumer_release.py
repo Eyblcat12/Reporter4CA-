@@ -79,14 +79,16 @@ def _safe(path):
     if not path.is_relative_to(_ROOT):
         _deny()
     # Service installation paths may not delegate source identity to links.
-    for component in (path, *path.parents):
-        if component == _ROOT.parent:
-            break
+    component = path
+    while True:
         status = component.lstat()
         if stat.S_ISLNK(status.st_mode) or getattr(status, "st_file_attributes", 0) & getattr(
             stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024
         ):
             _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
+        if component == _ROOT:
+            break
+        component = component.parent
 
 
 def _source_names():

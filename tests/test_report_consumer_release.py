@@ -180,3 +180,139 @@ assert loaded.require_current().release_sha256==sys.argv[3]
         with patch.object(release, "distributions", return_value=iter([item])):
             with self.assertRaises(release.ConsumerReleaseError):
                 release._runtime()
+
+
+class ConsumerSourcePathSafetyTests(unittest.TestCase):
+    def test_checks_each_ancestor_through_root_in_original_order(self):
+        import stat
+        from types import SimpleNamespace
+
+        root = release._ROOT
+        leaf = root / "core" / "nested" / "source.py"
+        for path, expected in (
+            (root, [root]),
+            (root / "main.py", [root / "main.py", root]),
+            (leaf, [leaf, root / "core" / "nested", root / "core", root]),
+        ):
+            checked = []
+
+            def observe(component):
+                checked.append(component)
+                return SimpleNamespace(st_mode=stat.S_IFREG, st_file_attributes=0)
+
+            with self.subTest(path=path), patch.object(Path, "lstat", observe):
+                release._safe(path)
+            self.assertEqual(checked, expected)
+
+    def test_rejects_link_or_reparse_at_any_ancestor_before_further_io(self):
+        import stat
+        from types import SimpleNamespace
+
+        root = release._ROOT
+        leaf = root / "core" / "nested" / "source.py"
+        expected = [leaf, root / "core" / "nested", root / "core", root]
+        for index, unsafe in enumerate(expected):
+            for link in (True, False):
+                checked = []
+
+                def observe(component):
+                    checked.append(component)
+                    return SimpleNamespace(
+                        st_mode=stat.S_IFLNK if component == unsafe and link else stat.S_IFREG,
+                        st_file_attributes=1024 if component == unsafe and not link else 0,
+                    )
+
+                with self.subTest(unsafe=unsafe, link=link), patch.object(Path, "lstat", observe):
+                    with self.assertRaisesRegex(release.ConsumerReleaseError, "UNSAFE_SOURCE"):
+                        release._safe(leaf)
+                self.assertEqual(checked, expected[: index + 1])
+
+    def test_outside_root_and_relative_paths_are_refused_without_filesystem_access(self):
+        with patch.object(
+            Path, "lstat", side_effect=AssertionError("unexpected filesystem access")
+        ):
+            for path in (release._ROOT.parent / "foreign.py", Path("core/source.py")):
+                with self.subTest(path=path), self.assertRaises(release.ConsumerReleaseError):
+                    release._safe(path)
+
+    def test_filesystem_error_is_not_hidden_or_followed_by_more_access(self):
+        checked = []
+        failure = PermissionError("fixture refusal")
+
+        def observe(component):
+            checked.append(component)
+            raise failure
+
+        leaf = release._ROOT / "core" / "source.py"
+        with patch.object(Path, "lstat", observe):
+            with self.assertRaises(PermissionError) as raised:
+                release._safe(leaf)
+        self.assertIs(raised.exception, failure)
+        self.assertEqual(checked, [leaf])
+
+    @unittest.skipUnless(os.name == "nt", "Windows junction check")
+    def test_real_windows_junction_is_refused_before_enumeration(self):
+        parent = (ROOT / ".verification").resolve()
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="consumer-safety-", dir=parent) as directory:
+            base = Path(directory).resolve()
+            self.assertTrue(base.is_relative_to(parent))
+            root, target = base / "backend", base / "foreign"
+            for path in (root / "api", root / "core", root / "plugins", target):
+                path.mkdir(parents=True, exist_ok=True)
+            source = target / "foreign.py"
+            source.write_text("foreign source must never be opened", encoding="utf-8")
+            link = root / "core" / "foreign"
+            created = subprocess.run(
+                ["cmd", "/d", "/c", "mklink", "/J", str(link), str(target)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(created.returncode, 0, created.stderr)
+            scanned = []
+            original = os.scandir
+
+            def observe(path):
+                scanned.append(Path(path))
+                return original(path)
+
+            try:
+                with (
+                    patch.object(release, "_ROOT", root),
+                    patch.object(release.os, "scandir", observe),
+                ):
+                    with self.assertRaisesRegex(release.ConsumerReleaseError, "UNSAFE_SOURCE"):
+                        release._source_names()
+                self.assertNotIn(link, scanned)
+            finally:
+                # Remove the link itself; never recursively delete through it.
+                os.rmdir(link)
+            self.assertTrue(source.is_file())
+
+    def test_real_file_change_and_additional_source_are_detected(self):
+        parent = (ROOT / ".verification").resolve()
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="consumer-safety-", dir=parent) as directory:
+            root = Path(directory).resolve()
+            self.assertTrue(root.is_relative_to(parent))
+            for package in ("api", "core", "plugins"):
+                (root / package).mkdir()
+            source = root / "main.py"
+            source.write_bytes(b"original source")
+            with patch.object(release, "_ROOT", root):
+                data = release.build_consumer_release()
+                loaded = release.load_consumer_release(
+                    data, expected_release_sha256=sha256(data).hexdigest()
+                )
+                source.write_bytes(b"modified source")
+                with self.assertRaisesRegex(
+                    release.ConsumerReleaseError, "IMPLEMENTATION_MISMATCH"
+                ):
+                    loaded.require_current()
+                source.write_bytes(b"original source")
+                (root / "core" / "added.py").write_bytes(b"additional source")
+                with self.assertRaisesRegex(
+                    release.ConsumerReleaseError, "IMPLEMENTATION_MISMATCH"
+                ):
+                    loaded.require_current()
