@@ -278,6 +278,29 @@ export function ReportBindingPanel({ state, controller }) {
           Configured templates loaded for Full report, Servers only and Clients only.
         </p>
       )}
+      {supported && state.standalonePacks && (
+        <section aria-labelledby="standalone-pack-heading">
+          <h3 id="standalone-pack-heading">Standalone Template Pack</h3>
+          <button
+            type="button"
+            disabled={state.sending || state.standalonePacks.status === 'loading'}
+            onClick={() => controller.refreshStandalonePacks()}
+          >
+            Load configured Pack
+          </button>
+          {state.standalonePacks.status === 'loading' && <p role="status">Loading Pack…</p>}
+          {state.standalonePacks.status === 'error' && (
+            <p role="alert">{state.standalonePacks.error}</p>
+          )}
+          {state.standalonePacks.status === 'ready' && (
+            <p role="status">
+              {state.standalonePacks.value.items.length
+                ? `${state.standalonePacks.value.items[0].pack_id} (${state.standalonePacks.value.items[0].pack_version})`
+                : 'No standalone Pack is configured for this case.'}
+            </p>
+          )}
+        </section>
+      )}
       {!context && <p>Open an owned current report context.</p>}
       {!snapshot && <p>Open an approved analysis.</p>}
       {snapshot && !supported && (

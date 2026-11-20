@@ -3,6 +3,7 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { reportContextCodec as c } from './draft-protocol.js';
 import {
   parseReportTemplateCatalog,
+  parseStandalonePackCatalog,
   parseReportBindingPage,
   prepareReportBinding,
   rebuildReportBinding,
@@ -139,6 +140,33 @@ const randomUUID = () => id(count++);
 const build = (target = fixture(), value = input()) =>
   prepareReportBinding(scope, target, value, randomUUID, hashBytes);
 const mutable = (value) => JSON.parse(JSON.stringify(value));
+
+it('accepts only one exact v2 standalone Pack of the selected case', () => {
+  const item = {
+    kind: 'pack',
+    pack_id: 'example-pack',
+    pack_version: '2.0.0-pilot.1',
+    template_key: `rptpack:example-pack:2.0.0-pilot.1:${'a'.repeat(64)}`,
+    template_sha256: 'b'.repeat(64),
+    renderer_version: 'malware-analysis-v2',
+  };
+  const catalog = {
+    contract_version: 'case-standalone-pack-catalog-v1',
+    scope: wire,
+    items: [item],
+  };
+  expect(parseStandalonePackCatalog(catalog, scope).items).toEqual([item]);
+  expect(parseStandalonePackCatalog({ ...catalog, items: [] }, scope).items).toEqual([]);
+  for (const invalid of [
+    { ...catalog, scope: { ...wire, case_id: id(99) } },
+    { ...catalog, items: [item, item] },
+    { ...catalog, items: [{ ...item, pack_version: '3.0.0' }] },
+    { ...catalog, items: [{ ...item, renderer_version: 'malware-analysis-v1' }] },
+    { ...catalog, items: [{ ...item, file_handle: id(99) }] },
+  ]) {
+    expect(() => parseStandalonePackCatalog(invalid, scope)).toThrow();
+  }
+});
 
 it('validates exactly ordered signed catalog identities with no caller capability', () => {
   const parsed = parseReportTemplateCatalog(catalog(), scope);

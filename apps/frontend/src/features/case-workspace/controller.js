@@ -48,6 +48,7 @@ import {
 import {
   REPORT_BINDING_STORAGE_KEY,
   parseReportTemplateCatalog,
+  parseStandalonePackCatalog,
   parseReportBindingPage,
   parseReportBindingPending,
   prepareReportBinding,
@@ -200,6 +201,7 @@ export function createWorkspaceController({
     reportAssociationRecovery: 'unknown',
     reportAssociationReceipt: null,
     reportTemplates: { status: 'idle', value: null, error: '' },
+    standalonePacks: { status: 'idle', value: null, error: '' },
     reportBindingAssociations: [],
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
@@ -261,6 +263,7 @@ export function createWorkspaceController({
       reportAssociations: 0,
       reportAssociationDetail: 0,
       reportTemplates: 0,
+      standalonePacks: 0,
       reportBindings: 0,
       reportBindingDetail: 0,
       reportCandidateMetadata: 0,
@@ -322,6 +325,8 @@ export function createWorkspaceController({
     ) {
       serial.reportContexts++;
       serial.reportAssociations++;
+      serial.standalonePacks++;
+      next.standalonePacks = { status: 'idle', value: null, error: '' };
       Object.assign(next, clearReportContextDetails(), resetReportAssociationDetail(), {
         reportAssociations: evidencePage(),
         reportAssociationReceipt: null,
@@ -2855,36 +2860,48 @@ export function createWorkspaceController({
   }
 
   async function refreshReportTemplates() {
+    return refreshTemplateCatalog(false);
+  }
+
+  async function refreshStandalonePacks() {
+    return refreshTemplateCatalog(true);
+  }
+
+  async function refreshTemplateCatalog(standalone) {
     if (locked || checkExpiry() || !manualSessionCurrent()) return;
     const target = reportContextTarget();
     if (!target) return;
     const epoch = generation;
     const caseEpoch = caseGeneration;
-    const sequence = ++serial.reportTemplates;
+    const field = standalone ? 'standalonePacks' : 'reportTemplates';
+    const sequence = ++serial[field];
     const current = () =>
       epoch === generation &&
       caseEpoch === caseGeneration &&
-      sequence === serial.reportTemplates &&
+      sequence === serial[field] &&
       reportContextCurrent(target, epoch, caseEpoch);
-    emit({ reportTemplates: { status: 'loading', value: null, error: '' } });
+    emit({ [field]: { status: 'loading', value: null, error: '' } });
     try {
-      const value = parseReportTemplateCatalog(
-        await api(`/cases/${target.scope.case_id}/reporting/integrated-templates`, {
+      const parse = standalone ? parseStandalonePackCatalog : parseReportTemplateCatalog;
+      const resource = standalone ? 'standalone-packs' : 'integrated-templates';
+      const value = parse(
+        await api(`/cases/${target.scope.case_id}/reporting/${resource}`, {
           limit: 32768,
         }),
         target.scope,
       );
-      if (current()) emit({ reportTemplates: { status: 'ready', value, error: '' } });
+      if (current()) emit({ [field]: { status: 'ready', value, error: '' } });
     } catch (error) {
       if (!current()) return;
       if (error.status === 401) return expired();
+      const label = standalone ? 'Standalone Template Packs' : 'Integrated templates';
       emit({
-        reportTemplates: {
+        [field]: {
           status: 'error',
           value: null,
           error: [403, 404].includes(error.status)
-            ? 'Integrated templates are unavailable with current case access.'
-            : 'Unable to load integrated templates. Retry to check current access.',
+            ? `${label} are unavailable with current case access.`
+            : `Unable to load ${label.toLowerCase()}. Retry to check current access.`,
         },
       });
     }
@@ -5061,6 +5078,7 @@ export function createWorkspaceController({
       return loadReportAssociations(associationPage.after, associationPage.history);
     },
     refreshReportTemplates,
+    refreshStandalonePacks,
     addReportBindingAssociation,
     removeReportBindingAssociation,
     createReportBinding(input) {

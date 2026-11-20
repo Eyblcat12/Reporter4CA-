@@ -86,6 +86,7 @@ function setup(extra = {}) {
   const controller = Object.fromEntries(
     [
       'refreshReportTemplates',
+      'refreshStandalonePacks',
       'openReportContextRecovery',
       'addReportBindingAssociation',
       'removeReportBindingAssociation',
@@ -98,6 +99,23 @@ function setup(extra = {}) {
   const view = render(<ReportBindingPanel state={state} controller={controller} />);
   return { state, controller, ...view };
 }
+it('loads a standalone catalog independently and reports the empty case', () => {
+  const { controller, state, rerender } = setup({
+    standalonePacks: { status: 'idle', value: null },
+    reportContextDetail: { status: 'idle' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Load configured Pack' }));
+  expect(controller.refreshStandalonePacks).toHaveBeenCalledOnce();
+  expect(controller.refreshReportTemplates).not.toHaveBeenCalled();
+  rerender(
+    <ReportBindingPanel
+      controller={controller}
+      state={{ ...state, standalonePacks: { status: 'ready', value: { items: [] } } }}
+    />,
+  );
+  expect(screen.getByText('No standalone Pack is configured for this case.')).toBeTruthy();
+});
+
 function choose() {
   fireEvent.change(screen.getByLabelText('Report view'), { target: { value: 'full' } });
   fireEvent.change(screen.getByLabelText('Audience'), { target: { value: 'internal' } });

@@ -1491,6 +1491,31 @@ describe('report binding workspace', () => {
     expect(contextState(h).reportBindingPending).toBeNull();
     expect(contextState(h).reportBindingReceipt.binding_id).toBe(id(120));
   });
+  it('ignores a standalone Pack catalog response after opening another approved analysis', async () => {
+    const h = harness();
+    const snapshot = bindingSnapshotFixture();
+    const wait = deferred();
+    const path = `/cases/${id(10)}/reporting/standalone-packs`;
+    useApprovedFixtures(h, (request) => (request === path ? wait.promise : undefined), [
+      snapshot,
+      approvedFixture(41),
+    ]);
+    await selected(h);
+    await openForContext(h);
+    const reading = h.controller.refreshStandalonePacks();
+    expect(contextState(h).standalonePacks.status).toBe('loading');
+    await h.controller.openApprovedAnalysis(approvedRow(h, 1));
+    wait.resolve(
+      response({
+        contract_version: 'case-standalone-pack-catalog-v1',
+        scope: { workspace_id: workspace, customer_id: customer, case_id: id(10) },
+        items: [],
+      }),
+    );
+    await reading;
+    expect(contextState(h).standalonePacks.status).toBe('idle');
+  });
+
   it('discards binding choices and ignores an old catalog response when approved selection changes', async () => {
     const h = harness(),
       snapshot = bindingSnapshotFixture(),

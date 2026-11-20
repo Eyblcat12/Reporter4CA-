@@ -104,6 +104,33 @@ export function parseReportTemplateCatalog(value, scope) {
   catalogs.add(result);
   return result;
 }
+export function parseStandalonePackCatalog(value, scope) {
+  c.shape(value, ['contract_version', 'scope', 'items']);
+  sameScope(value.scope, scope);
+  need(value.contract_version === 'case-standalone-pack-catalog-v1');
+  c.array(
+    value.items,
+    (item) => {
+      c.shape(item, identityKeys);
+      need(
+        item.kind === 'pack' &&
+          item.renderer_version === 'malware-analysis-v2' &&
+          identifier(item.pack_id) &&
+          typeof item.pack_version === 'string' &&
+          item.pack_version.length <= 128 &&
+          /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]{0,63})?$/.test(item.pack_version) &&
+          c.digest(item.template_sha256) &&
+          typeof item.template_key === 'string' &&
+          item.template_key.startsWith(`rptpack:${item.pack_id}:${item.pack_version}:`) &&
+          c.digest(item.template_key.slice(-64)) &&
+          item.template_key.length === `rptpack:${item.pack_id}:${item.pack_version}:`.length + 64,
+      );
+    },
+    0,
+    1,
+  );
+  return c.display(value);
+}
 export function parseReportBindingPage(value, scope) {
   c.shape(value, ['contract_version', 'scope', 'items', 'next_after']);
   sameScope(value.scope, scope);
