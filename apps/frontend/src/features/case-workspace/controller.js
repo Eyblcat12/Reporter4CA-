@@ -2074,6 +2074,7 @@ export function createWorkspaceController({
         status: 202,
         limit: 65536,
         body: command.body,
+        requestTimeoutMs: 60000,
         headers: { ...command.headers, 'X-CSRF-Token': csrf },
         responseParser: (raw, _limit, headers) => {
           requireExportNoStore(headers);
@@ -2662,7 +2663,7 @@ export function createWorkspaceController({
         method: 'POST',
         body: command.body,
         limit: 65536,
-        requestTimeoutMs: operation === 'register' ? 90000 : 20000,
+        requestTimeoutMs: operation === 'register' ? 90000 : 60000,
         headers: { ...command.headers, 'X-CSRF-Token': csrf },
         responseParser: (raw) =>
           parseReportCandidateReceipt(

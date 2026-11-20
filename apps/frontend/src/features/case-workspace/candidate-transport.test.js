@@ -151,3 +151,28 @@ it('permits a bounded longer wait only for an exact binary candidate preview', a
     expect(refused.fetcher).not.toHaveBeenCalled();
   }
 });
+
+it.each([
+  ['preview-acknowledgements', 200],
+  ['export-requests', 202],
+])(
+  'bounds the longer verification wait to the exact POST operation %s',
+  async (operation, status) => {
+    const path =
+      '/cases/00000000-0000-0000-0000-000000000010/integrated-exact-artifacts/00000000-0000-0000-0000-000000000130/' +
+      operation;
+    const test = fixture(new TextEncoder().encode('{}'), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+    const request = makeAPI(test.fetcher, () => '__Host-analysis_csrf=' + 'a'.repeat(43));
+    await expect(
+      request(path, { method: 'POST', status, requestTimeoutMs: 60000 }),
+    ).resolves.toEqual({});
+    test.fetcher.mockClear();
+    await expect(
+      request(path, { method: 'POST', status: 206, requestTimeoutMs: 60000 }),
+    ).rejects.toThrow();
+    expect(test.fetcher).not.toHaveBeenCalled();
+  },
+);

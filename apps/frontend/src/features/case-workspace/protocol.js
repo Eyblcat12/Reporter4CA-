@@ -383,8 +383,20 @@ export function makeAPI(fetcher, cookie) {
     const previewPath = /^\/cases\/([^/]+)\/integrated-exact-artifacts\/([^/]+)\/preview$/.exec(
       path,
     );
+    const candidateMutationPath =
+      /^\/cases\/([^/]+)\/integrated-exact-artifacts\/([^/]+)\/(preview-acknowledgements|export-requests)$/.exec(
+        path,
+      );
     requireThat(
       requestTimeoutMs === 20000 ||
+        (requestTimeoutMs === 60000 &&
+          method === 'POST' &&
+          binaryParser === null &&
+          !empty &&
+          candidateMutationPath !== null &&
+          uuid(candidateMutationPath[1]) &&
+          uuid(candidateMutationPath[2]) &&
+          status === (candidateMutationPath[3] === 'export-requests' ? 202 : 200)) ||
         (Number.isSafeInteger(requestTimeoutMs) &&
           requestTimeoutMs > 0 &&
           requestTimeoutMs <= 60000 &&
