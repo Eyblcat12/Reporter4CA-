@@ -177,6 +177,8 @@ function StandalonePreview({ controller, state }) {
   const accepted =
     preview?.status === 'ready' && preview.value.artifact === artifact ? preview.value : null;
   const [link, setLink] = React.useState(null);
+  const [inspected, setInspected] = React.useState(null);
+  const ack = state.standaloneAck;
   React.useEffect(() => {
     if (!accepted || typeof URL.createObjectURL !== 'function') return;
     const url = URL.createObjectURL(new Blob([accepted.bytes], { type: DOCX_MIME }));
@@ -201,6 +203,36 @@ function StandalonePreview({ controller, state }) {
             Download candidate DOCX for inspection
           </a>
         </p>
+      )}
+      {accepted && link?.accepted === accepted && (
+        <>
+          <label>
+            <input
+              type="checkbox"
+              checked={inspected === accepted}
+              disabled={state.sending}
+              onChange={(event) => setInspected(event.target.checked ? accepted : null)}
+            />
+            I inspected this standalone DOCX
+          </label>
+          <button
+            type="button"
+            disabled={
+              inspected !== accepted ||
+              state.sending ||
+              state.selected?.state === 'archived' ||
+              ack?.status === 'ready'
+            }
+            onClick={() => controller.acknowledgeStandalonePreview(inspected === accepted)}
+          >
+            Acknowledge inspected standalone candidate
+          </button>
+        </>
+      )}
+      {ack?.status === 'error' && <p role="alert">{ack.error}</p>}
+      {ack?.status === 'loading' && <p role="status">Recording acknowledgement…</p>}
+      {ack?.status === 'ready' && (
+        <p role="status">Standalone candidate inspection acknowledged.</p>
       )}
     </>
   );

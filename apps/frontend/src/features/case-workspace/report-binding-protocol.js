@@ -233,8 +233,84 @@ export function parseStandaloneArtifactReceipt(raw, target, binding, pack, heade
     artifact_id: value.artifact_id,
     artifact_sha256: value.artifact_sha256,
     artifact_size_bytes: size,
+    revision_decimal: revision,
+    manifest_digest: value.manifest_digest,
     etag,
   });
+}
+
+const STANDALONE_ACK_STATEMENT = 'acknowledge-exact-candidate-v2';
+
+export function standaloneAckCommand(target, binding, artifact, pack) {
+  return {
+    artifact_id: artifact.artifact_id,
+    expected_revision: c.numericToken(artifact.revision_decimal, true),
+    expected_artifact_sha256: artifact.artifact_sha256,
+    expected_manifest_digest: artifact.manifest_digest,
+    expected_binding_id: binding.binding_id,
+    expected_binding_digest: binding.binding_digest,
+    expected_report_context_id: binding.report_context_id,
+    expected_context_revision: c.numericToken('1', true),
+    expected_snapshot_id: target.snapshot.snapshot_id,
+    expected_snapshot_content_digest: target.snapshot.content_digest,
+    expected_pack_archive_sha256: pack.template_key.slice(-64),
+    expected_template_sha256: pack.template_sha256,
+    statement: STANDALONE_ACK_STATEMENT,
+  };
+}
+
+export async function prepareStandaloneAck(target, binding, artifact, pack, hashBytes = c.sha256) {
+  const command = standaloneAckCommand(target, binding, artifact, pack);
+  const body = c.canonical(command);
+  const key = await hashBytes(new TextEncoder().encode(body));
+  need(c.digest(key));
+  return { command, body, key };
+}
+
+export function parseStandaloneAck(raw, scope, command, artifact, headers) {
+  const value = c.raw(raw);
+  const pins = {
+    artifact_id: command.artifact_id,
+    artifact_revision: command.expected_revision,
+    artifact_sha256: command.expected_artifact_sha256,
+    manifest_digest: command.expected_manifest_digest,
+    binding_id: command.expected_binding_id,
+    binding_digest: command.expected_binding_digest,
+    report_context_id: command.expected_report_context_id,
+    context_revision: command.expected_context_revision,
+    snapshot_id: command.expected_snapshot_id,
+    snapshot_content_digest: command.expected_snapshot_content_digest,
+    pack_archive_sha256: command.expected_pack_archive_sha256,
+    template_sha256: command.expected_template_sha256,
+    statement: STANDALONE_ACK_STATEMENT,
+  };
+  c.shape(value, [
+    ...Object.keys(pins),
+    'acknowledgement_id',
+    'scope',
+    'principal_id',
+    'artifact_size_bytes',
+    'request_id',
+    'acknowledged_at',
+    'contract_version',
+    'candidate_only',
+    'release_certified',
+  ]);
+  sameScope(value.scope, scope);
+  need(
+    Object.entries(pins).every(([key, pin]) => c.canonical(value[key]) === c.canonical(pin)) &&
+      value.principal_id === scope.principal_id &&
+      Number(c.integer(value.artifact_size_bytes, true)) === artifact.artifact_size_bytes &&
+      uuid(value.acknowledgement_id) &&
+      uuid(value.request_id) &&
+      c.utc(value.acknowledged_at) &&
+      value.contract_version === 'artifact.native.preview_ack.v2' &&
+      value.candidate_only === true &&
+      value.release_certified === false &&
+      headers?.get('etag') === artifact.etag &&
+      headers.get('cache-control') === 'no-store',
+  );
+  return c.display(value);
 }
 
 export function parseReportBindingPage(value, scope) {

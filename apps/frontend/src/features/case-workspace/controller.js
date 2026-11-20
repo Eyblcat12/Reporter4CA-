@@ -51,6 +51,8 @@ import {
   parseStandalonePackCatalog,
   parseStandaloneBindingReceipt,
   parseStandaloneArtifactReceipt,
+  parseStandaloneAck,
+  prepareStandaloneAck,
   prepareStandaloneBinding,
   parseReportBindingPage,
   parseReportBindingPending,
@@ -210,6 +212,7 @@ export function createWorkspaceController({
     standaloneBindingError: '',
     standaloneArtifact: emptyApprovedAnalysisDetail(),
     standalonePreview: emptyApprovedAnalysisDetail(),
+    standaloneAck: emptyApprovedAnalysisDetail(),
     reportBindingAssociations: [],
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
@@ -354,6 +357,8 @@ export function createWorkspaceController({
     }
     if (next.standaloneArtifact !== state.standaloneArtifact)
       next.standalonePreview = emptyApprovedAnalysisDetail();
+    if (next.standalonePreview !== state.standalonePreview)
+      next.standaloneAck = emptyApprovedAnalysisDetail();
     if (
       next.auth !== state.auth ||
       next.selected !== state.selected ||
@@ -3104,6 +3109,92 @@ export function createWorkspaceController({
     }
   }
 
+  async function acknowledgeStandalonePreview(confirmed) {
+    if (
+      confirmed !== true ||
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      !reportBindingLaneClear() ||
+      !reportBindingOtherLanesReady()
+    )
+      return;
+    const target = reportContextTarget();
+    const preview = state.standalonePreview;
+    const artifact = state.standaloneArtifact.value;
+    const binding = state.standaloneBindingReceipt;
+    const pack = state.standalonePacks.value?.items[0];
+    if (
+      !target ||
+      !artifact ||
+      !binding ||
+      !pack ||
+      preview.status !== 'ready' ||
+      preview.value.artifact !== artifact ||
+      state.selected.state === 'archived'
+    )
+      return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const current = () =>
+      reportContextCurrent(target, epoch, caseEpoch) && state.standalonePreview === preview;
+    const csrf = verifiedSessionCsrf;
+    locked = true;
+    emit({ sending: true, standaloneAck: { status: 'loading', value: null, error: '' } });
+    try {
+      const { command, body, key } = await prepareStandaloneAck(
+        target,
+        binding,
+        artifact,
+        pack,
+        hashBytes,
+      );
+      if (!current()) return;
+      const value = await api(
+        `/cases/${target.scope.case_id}/native-artifacts/${artifact.artifact_id}/preview-acknowledgements`,
+        {
+          method: 'POST',
+          body,
+          limit: 4096,
+          requestTimeoutMs: 60000,
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': artifact.etag,
+            'X-CSRF-Token': csrf,
+            'X-Request-ID': randomUUID(),
+            'Idempotency-Key': key,
+          },
+          responseParser: (raw, _, headers) =>
+            parseStandaloneAck(raw, target.scope, command, artifact, headers),
+        },
+      );
+      if (current()) emit({ standaloneAck: { status: 'ready', value, error: '' } });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      if ([403, 404, 409, 412].includes(error.status)) {
+        emit({
+          standalonePreview: {
+            status: 'error',
+            value: null,
+            error: 'The acknowledgement was refused. Reload the exact candidate to recheck access.',
+          },
+        });
+      } else {
+        emit({
+          standaloneAck: {
+            status: 'error',
+            value: null,
+            error: 'Acknowledgement was not confirmed. Retry for the same verified DOCX.',
+          },
+        });
+      }
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
   function addReportBindingAssociation() {
     if (locked || checkExpiry() || !manualSessionCurrent()) return;
     const target = reportBindingTarget({
@@ -5279,6 +5370,7 @@ export function createWorkspaceController({
     createStandaloneBinding,
     createStandaloneArtifact,
     loadStandalonePreview,
+    acknowledgeStandalonePreview,
     addReportBindingAssociation,
     removeReportBindingAssociation,
     createReportBinding(input) {

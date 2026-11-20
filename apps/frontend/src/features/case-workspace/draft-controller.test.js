@@ -1493,6 +1493,7 @@ describe('report binding workspace', () => {
   });
   it('reuses the exact standalone binding command and withholds a mismatched preview', async () => {
     let denyPreview = true;
+    const ackPosts = [];
     const previewDigest = createHash('sha256').update(new Uint8Array(512).fill(4)).digest('hex');
     const h = harness();
     const snapshot = bindingSnapshotFixture();
@@ -1528,6 +1529,38 @@ describe('report binding workspace', () => {
             'content-type',
             'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
           );
+          return result;
+        }
+        if (path === base + '/native-artifacts/' + id(180) + '/preview-acknowledgements') {
+          ackPosts.push(init);
+          const command = JSON.parse(init.body);
+          const rejected = ackPosts.length === 1;
+          const result = response({
+            acknowledgement_id: id(181),
+            scope: { workspace_id: workspace, customer_id: customer, case_id: id(10) },
+            principal_id: id(5),
+            artifact_id: command.artifact_id,
+            artifact_revision: command.expected_revision,
+            artifact_sha256: rejected ? '0'.repeat(64) : command.expected_artifact_sha256,
+            artifact_size_bytes: 512,
+            manifest_digest: command.expected_manifest_digest,
+            binding_id: command.expected_binding_id,
+            binding_digest: command.expected_binding_digest,
+            report_context_id: command.expected_report_context_id,
+            context_revision: command.expected_context_revision,
+            snapshot_id: command.expected_snapshot_id,
+            snapshot_content_digest: command.expected_snapshot_content_digest,
+            pack_archive_sha256: command.expected_pack_archive_sha256,
+            template_sha256: command.expected_template_sha256,
+            request_id: init.headers['X-Request-ID'],
+            acknowledged_at: '2026-10-20T00:00:00.000000Z',
+            contract_version: 'artifact.native.preview_ack.v2',
+            statement: command.statement,
+            candidate_only: true,
+            release_certified: false,
+          });
+          result.headers.set('etag', init.headers['If-Match']);
+          result.headers.set('cache-control', 'no-store');
           return result;
         }
         if (path === base + '/standalone-artifacts') {
@@ -1594,6 +1627,15 @@ describe('report binding workspace', () => {
     denyPreview = false;
     await h.controller.loadStandalonePreview();
     expect(contextState(h).standalonePreview.value.bytes).toEqual(new Uint8Array(512).fill(4));
+    await h.controller.acknowledgeStandalonePreview(false);
+    expect(ackPosts).toHaveLength(0);
+    await h.controller.acknowledgeStandalonePreview(true);
+    expect(contextState(h).standaloneAck.status).toBe('error');
+    await h.controller.acknowledgeStandalonePreview(true);
+    expect(ackPosts).toHaveLength(2);
+    expect(ackPosts[1].body).toBe(ackPosts[0].body);
+    expect(ackPosts[1].headers['Idempotency-Key']).toBe(ackPosts[0].headers['Idempotency-Key']);
+    expect(contextState(h).standaloneAck.value.acknowledgement_id).toBe(id(181));
     await h.controller.openApprovedAnalysis(approvedRow(h, 1));
     expect(contextState(h).standaloneBindingReceipt).toBeNull();
     expect(contextState(h).standaloneArtifact.value).toBeNull();

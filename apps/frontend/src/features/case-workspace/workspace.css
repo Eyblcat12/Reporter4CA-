@@ -383,7 +383,8 @@ footer {
   padding: 8px 12px;
 }
 .review-actions input[type='checkbox'],
-.association-panel input[type='checkbox'] {
+.association-panel input[type='checkbox'],
+.binding-panel input[type='checkbox'] {
   width: auto;
   min-height: auto;
 }
