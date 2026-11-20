@@ -113,6 +113,7 @@ function Admission({ state, controller, eligible, blocked, retryId }) {
     >
       <h3>{retryId ? 'Explicit export retry' : 'Request final export'}</h3>
       <p>Export admission records an intent. It does not mean the report is ready or downloaded.</p>
+      <p>Use the audience from the report binding and the approved case purpose.</p>
       <fieldset disabled={blocked || !eligible}>
         <legend>Export use</legend>
         <label>

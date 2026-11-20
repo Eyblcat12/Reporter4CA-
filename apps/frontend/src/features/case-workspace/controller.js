@@ -2477,6 +2477,7 @@ export function createWorkspaceController({
         const end = Math.min(start + maxChunk, total) - 1;
         const accepted = await api(path, {
           method: 'GET',
+          requestTimeoutMs: Math.min(60000, Math.max(1, deadline - now())),
           headers: { Range: `bytes=${start}-${end}`, 'If-Match': etag },
           limit: maxChunk,
           status: 206,
@@ -2499,6 +2500,7 @@ export function createWorkspaceController({
       if (!current()) return;
       const data = await assembleCandidateChunks(chunks, metadata, hashBytes);
       if (!current()) return;
+      if (now() >= deadline) throw new Error('Candidate preview request deadline exceeded.');
       emit({
         reportCandidatePreview: {
           status: 'ready',

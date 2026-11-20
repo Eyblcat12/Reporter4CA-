@@ -380,8 +380,21 @@ export function makeAPI(fetcher, cookie) {
           limit > 0 &&
           limit <= 65536),
     );
+    const previewPath = /^\/cases\/([^/]+)\/integrated-exact-artifacts\/([^/]+)\/preview$/.exec(
+      path,
+    );
     requireThat(
       requestTimeoutMs === 20000 ||
+        (Number.isSafeInteger(requestTimeoutMs) &&
+          requestTimeoutMs > 0 &&
+          requestTimeoutMs <= 60000 &&
+          method === 'GET' &&
+          status === 206 &&
+          typeof binaryParser === 'function' &&
+          !empty &&
+          previewPath !== null &&
+          uuid(previewPath[1]) &&
+          uuid(previewPath[2])) ||
         (requestTimeoutMs === 90000 &&
           method === 'POST' &&
           /^\/cases\/[0-9a-f-]{36}\/integrated-exact-artifacts$/.test(path) &&

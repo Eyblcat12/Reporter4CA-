@@ -132,3 +132,22 @@ it.each([
     expect(f.fetcher).not.toHaveBeenCalled();
   },
 );
+
+it('permits a bounded longer wait only for an exact binary candidate preview', async () => {
+  const full =
+    '/cases/00000000-0000-0000-0000-000000000010/integrated-exact-artifacts/00000000-0000-0000-0000-000000000130/preview';
+  const allowed = fixture();
+  await expect(
+    allowed.request(full, { ...binary, requestTimeoutMs: 60000 }),
+  ).resolves.toMatchObject({ status: 206 });
+  for (const [path, options] of [
+    [full, { ...binary, requestTimeoutMs: 60001 }],
+    [full, { requestTimeoutMs: 60000 }],
+    [full.replace('/preview', '/metadata'), { ...binary, requestTimeoutMs: 60000 }],
+    ['/preview', { ...binary, requestTimeoutMs: 60000 }],
+  ]) {
+    const refused = fixture();
+    await expect(refused.request(path, options)).rejects.toThrow();
+    expect(refused.fetcher).not.toHaveBeenCalled();
+  }
+});
