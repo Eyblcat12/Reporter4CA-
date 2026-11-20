@@ -11,6 +11,7 @@ sys.path.insert(0, str(ROOT / "apps/backend"))
 
 def main(argv=None):
     from core.malware_analysis.reporting.paired_payload_builder import (
+        CP315_WHEEL_PROFILE,
         PairedPayloadError,
         _path,
         _read_file,
@@ -43,12 +44,22 @@ def main(argv=None):
             type(body) is not dict
             or set(body)
             != {"contract_version", "source_root", "expected_source_head", "wheels", "output_root"}
-            or body["contract_version"] != "report-paired-service-payload-input-v1"
+            or body["contract_version"]
+            not in (
+                "report-paired-service-payload-input-v1",
+                "report-paired-service-payload-input-v2",
+            )
             or type(body["wheels"]) is not dict
         ):
             raise ValueError
+        profile = (
+            CP315_WHEEL_PROFILE
+            if body["contract_version"] == "report-paired-service-payload-input-v2"
+            else None
+        )
         result = build_paired_service_payload(
-            **{key: value for key, value in body.items() if key != "contract_version"}
+            **{key: value for key, value in body.items() if key != "contract_version"},
+            profile=profile,
         )
         print(json.dumps(asdict(result), ensure_ascii=True, sort_keys=True, separators=(",", ":")))
         return 0
