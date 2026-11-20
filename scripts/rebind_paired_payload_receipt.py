@@ -22,6 +22,9 @@ SCRIPT = Path(__file__).absolute()
 ROOT = SCRIPT.resolve().parents[1]
 MAX_BYTES = 4 * 1024 * 1024
 LOCK_NAME = "apps/backend/requirements-enterprise.lock.txt"
+CP315_LOCK_NAME = "apps/backend/requirements-enterprise-cp315.lock.txt"
+CP315_LOCK_SHA256 = "d4ab11b98fd007054dad69e3d1123843dfb0719756e76e387a4db80b532b9577"
+CP315_LOCK_LINE = re.compile(r"([a-z0-9][a-z0-9-]*)==([^\s]+) --hash=sha256:([0-9a-f]{64})")
 SELF_NAME = "scripts/rebind_paired_payload_receipt.py"
 RECEIPT_FIELDS = {
     "contract_version",
@@ -381,14 +384,31 @@ def locked_profile(raw):
     return result
 
 
-def dependencies(root, rows, files):
+def cp315_locked_profile(raw):
+    if digest(raw) != CP315_LOCK_SHA256:
+        deny()
+    result = {}
+    for line in raw.decode("ascii", "strict").splitlines():
+        match = CP315_LOCK_LINE.fullmatch(line)
+        if match is None or match[1] in result:
+            deny()
+        result[match[1]] = match[2], {match[3]}
+    if len(result) != 33:
+        deny()
+    return result
+
+
+def dependencies(root, rows, files, *, cp315=False):
     """Check pinned original lock bytes and inert dist-info METADATA only."""
-    if type(rows) is not list or len(rows) != 38 or LOCK_NAME not in files:
+    lock_name = CP315_LOCK_NAME if cp315 else LOCK_NAME
+    if type(rows) is not list or lock_name not in files:
         deny()
-    raw = read(root / LOCK_NAME, 2 * 1024 * 1024)
-    if digest(raw) != files[LOCK_NAME]["sha256"]:
+    raw = read(root / lock_name, 2 * 1024 * 1024)
+    if digest(raw) != files[lock_name]["sha256"]:
         deny()
-    profile = locked_profile(raw)
+    profile = cp315_locked_profile(raw) if cp315 else locked_profile(raw)
+    if len(rows) != len(profile):
+        deny()
     seen, directories = set(), set()
     for row in rows:
         if type(row) is not dict or set(row) != {"distribution", "version", "wheel_sha256"}:
@@ -429,13 +449,13 @@ def dependencies(root, rows, files):
         deny()
 
 
-def receipt_document(raw, external_pin):
+def receipt_document(raw, external_pin, *, contract_version="report-paired-service-payload-v1"):
     if digest(raw) != sha(external_pin):
         deny()
     receipt = decode(raw)
     if (
         set(receipt) != RECEIPT_FIELDS
-        or receipt["contract_version"] != "report-paired-service-payload-v1"
+        or receipt["contract_version"] != contract_version
         or receipt["service_installed"] is not False
         or receipt["runtime_qualified"] is not False
         or type(receipt["source_head"]) is not str
@@ -476,9 +496,16 @@ def rebind(body):
         type(body) is not dict
         or set(body)
         != {"contract_version", "origin_receipt", "origin_receipt_sha256", "output_receipt"}
-        or body["contract_version"] != "report-paired-payload-transfer-input-v1"
+        or body["contract_version"] not in (
+            "report-paired-payload-transfer-input-v1",
+            "report-paired-payload-transfer-input-v2",
+        )
     ):
         deny()
+    cp315 = body["contract_version"] == "report-paired-payload-transfer-input-v2"
+    payload_version = (
+        "report-paired-service-payload-v2" if cp315 else "report-paired-service-payload-v1"
+    )
     root = path(str(ROOT))
     if path(str(SCRIPT)) != root / SELF_NAME:
         deny()
@@ -493,14 +520,16 @@ def rebind(body):
     ):
         deny()
     origin_raw = read(origin, MAX_BYTES)
-    receipt = receipt_document(origin_raw, body["origin_receipt_sha256"])
+    receipt = receipt_document(
+        origin_raw, body["origin_receipt_sha256"], contract_version=payload_version
+    )
     files = inventory(root, receipt["files"])
     if (
         SELF_NAME not in files
         or digest(read(SCRIPT, 64 * 1024 * 1024)) != files[SELF_NAME]["sha256"]
     ):
         deny()
-    dependencies(root, receipt["dependencies"], files)
+    dependencies(root, receipt["dependencies"], files, cp315=cp315)
     rebound = dict(receipt, payload_root=str(root))
     rebound["payload_digest"] = digest(canonical({key: rebound[key] for key in BODY_FIELDS}))
     result_raw = canonical(rebound)
@@ -518,7 +547,11 @@ def rebind(body):
     if read(output, MAX_BYTES) != result_raw or read(origin, MAX_BYTES) != origin_raw:
         deny()
     return {
-        "contract_version": "report-paired-payload-transfer-observation-v1",
+        "contract_version": (
+            "report-paired-payload-transfer-observation-v2"
+            if cp315
+            else "report-paired-payload-transfer-observation-v1"
+        ),
         "origin_receipt_sha256": digest(origin_raw),
         "receipt_sha256": digest(result_raw),
         "origin_payload_root": receipt["payload_root"],
