@@ -29,12 +29,20 @@ export function reportCandidateRecoveryBlocks(state) {
   );
 }
 
+export function reportExportRecoveryBlocks(state) {
+  return (
+    !!state.reportExportPending ||
+    (state.reportExportRecovery != null && state.reportExportRecovery !== 'ready')
+  );
+}
+
 export function reportWorkspaceRecoveryBlocks(state) {
   return (
     reportContextRecoveryBlocks(state) ||
     reportAssociationRecoveryBlocks(state) ||
     reportBindingRecoveryBlocks(state) ||
-    reportCandidateRecoveryBlocks(state)
+    reportCandidateRecoveryBlocks(state) ||
+    reportExportRecoveryBlocks(state)
   );
 }
 

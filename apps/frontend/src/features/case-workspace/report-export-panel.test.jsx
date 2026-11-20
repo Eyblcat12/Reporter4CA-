@@ -47,6 +47,19 @@ const pending = {
   snapshot_id: 'snapshot',
   snapshot_content_digest: 'sd',
   retry_of_export_id: null,
+  artifact_id: 'artifact',
+  artifact_revision_decimal: '1',
+  artifact_sha256: 'sha',
+  artifact_size_bytes_decimal: '3',
+  binding_id: 'binding',
+  binding_digest: 'bd',
+  report_context_id: 'context',
+  context_revision_decimal: '1',
+  inventory_context_digest: 'inventory',
+  authority_digest: 'authority',
+  report_type: 'full',
+  language: 'vi',
+  acknowledgement_id: 'ack',
 };
 beforeEach(() => {
   URL.createObjectURL = vi.fn(() => 'blob:export');
@@ -66,6 +79,28 @@ function setup(extra = {}) {
     approvedAnalysisDetail: {
       status: 'ready',
       value: { snapshot_id: 'snapshot', content_digest: 'sd' },
+    },
+    reportBindingDetail: {
+      status: 'ready',
+      value: {
+        header: {
+          binding_id: 'binding',
+          binding_digest: 'bd',
+          snapshot_id: 'snapshot',
+          content_digest: 'sd',
+          schema_version: '1.1',
+          binding_contract_version: 'integrated-exact-binding-v2',
+        },
+        binding: {
+          report_context_id: 'context',
+          report_context_revision: '1',
+          inventory_context_digest: 'inventory',
+          authority_digest: 'authority',
+          report_type: 'full',
+          language: 'vi',
+          template_identity: metadata.template_identity,
+        },
+      },
     },
     reportCandidateMetadata: { status: 'ready', value: metadata },
     reportCandidateAcknowledgement: ack,
@@ -95,6 +130,7 @@ function setup(extra = {}) {
       'recheckReportExportStorage',
       'discardReportExport',
       'replayReportExport',
+      'openReportExportRecovery',
     ].map((n) => [n, vi.fn()]),
   );
   return {
@@ -340,4 +376,76 @@ it('shows retry unavailable without original receipt and requires explicit retry
     purpose: 'Customer incident report',
     retry_of_export_id: 'export',
   });
+});
+
+it('replays with original saved acknowledgement and fresh exact binding metadata when ACK display is absent', () => {
+  const { controller } = setup({
+    reportExportPending: pending,
+    reportCandidateAcknowledgement: null,
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Load original export inputs' }));
+  expect(controller.openReportExportRecovery).toHaveBeenCalledOnce();
+  choose();
+  fireEvent.click(screen.getByRole('button', { name: 'Replay original export request' }));
+  expect(controller.replayReportExport).toHaveBeenCalledWith({
+    audience: 'internal',
+    purpose: 'Customer incident report',
+    retry_of_export_id: null,
+  });
+});
+it.each([
+  { artifact_id: 'other' },
+  { revision_decimal: '2' },
+  { binding_digest: 'other' },
+  { authority_digest: 'other' },
+])('refuses replay metadata changed from saved pins %j', (change) => {
+  setup({
+    reportExportPending: pending,
+    reportCandidateAcknowledgement: null,
+    reportCandidateMetadata: { status: 'ready', value: { ...metadata, ...change } },
+  });
+  choose();
+  expect(screen.getByRole('button', { name: 'Replay original export request' }).disabled).toBe(
+    true,
+  );
+});
+it('requires guarded original binding for replay and enables explicit recovery without loaded metadata', () => {
+  const { controller } = setup({
+    reportExportPending: pending,
+    reportCandidateAcknowledgement: null,
+    reportBindingDetail: { status: 'idle', value: null },
+    reportCandidateMetadata: { status: 'idle', value: null },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Load original export inputs' }));
+  expect(controller.openReportExportRecovery).toHaveBeenCalledOnce();
+  choose();
+  expect(screen.getByRole('button', { name: 'Replay original export request' }).disabled).toBe(
+    true,
+  );
+});
+it('preserves retry parent during lost explicit retry replay without creating a new inspection', () => {
+  const { controller } = setup({
+    reportExportPending: { ...pending, retry_of_export_id: 'original-parent' },
+    reportCandidateAcknowledgement: null,
+  });
+  const form = screen.getByRole('form', { name: 'Retry exact report export' });
+  choose(form);
+  fireEvent.click(within(form).getByRole('button', { name: 'Replay original export request' }));
+  expect(controller.replayReportExport).toHaveBeenCalledWith({
+    audience: 'internal',
+    purpose: 'Customer incident report',
+    retry_of_export_id: 'original-parent',
+  });
+});
+it('new export still requires a real current acknowledgement and wrong recovery scope cannot load', () => {
+  const { state, controller, rerender } = setup({ reportCandidateAcknowledgement: null });
+  choose();
+  expect(screen.getByRole('button', { name: 'Request report export' }).disabled).toBe(true);
+  rerender(
+    <ReportExportPanel
+      state={{ ...state, reportExportPending: { ...pending, case_id: 'other' } }}
+      controller={controller}
+    />,
+  );
+  expect(screen.getByRole('button', { name: 'Load original export inputs' }).disabled).toBe(true);
 });

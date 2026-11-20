@@ -179,6 +179,55 @@ export function ReportExportPanel({ state, controller }) {
     pending.customer_id === state.selected?.customer_id &&
     pending.snapshot_id === snapshot?.snapshot_id &&
     pending.snapshot_content_digest === snapshot?.content_digest;
+  const guardedBinding = ready(state.reportBindingDetail);
+  const binding = guardedBinding?.binding;
+  const replayEligible = !!(
+    pendingScope &&
+    candidate &&
+    guardedBinding &&
+    binding &&
+    candidate.status === 'available' &&
+    candidate.integrity_outcome === 'verified' &&
+    candidate.candidate_only === true &&
+    candidate.release_certified === false &&
+    candidate.scope?.case_id === state.selected?.case_id &&
+    candidate.scope?.customer_id === state.selected?.customer_id &&
+    candidate.artifact_id === pending.artifact_id &&
+    candidate.revision_decimal === pending.artifact_revision_decimal &&
+    candidate.artifact_sha256 === pending.artifact_sha256 &&
+    String(candidate.artifact_size_bytes) === pending.artifact_size_bytes_decimal &&
+    [
+      'binding_id',
+      'binding_digest',
+      'report_context_id',
+      'context_revision_decimal',
+      'inventory_context_digest',
+      'authority_digest',
+      'snapshot_id',
+      'snapshot_content_digest',
+      'report_type',
+    ].every((key) => candidate[key] != null && candidate[key] === pending[key]) &&
+    guardedBinding.header.binding_id === pending.binding_id &&
+    guardedBinding.header.binding_digest === pending.binding_digest &&
+    guardedBinding.header.snapshot_id === pending.snapshot_id &&
+    guardedBinding.header.content_digest === pending.snapshot_content_digest &&
+    guardedBinding.header.schema_version === '1.1' &&
+    guardedBinding.header.binding_contract_version === 'integrated-exact-binding-v2' &&
+    binding.report_context_id === pending.report_context_id &&
+    binding.report_context_revision === pending.context_revision_decimal &&
+    binding.inventory_context_digest === pending.inventory_context_digest &&
+    binding.authority_digest === pending.authority_digest &&
+    binding.language === pending.language &&
+    binding.report_type === pending.report_type &&
+    [
+      'kind',
+      'template_key',
+      'template_sha256',
+      'pack_id',
+      'pack_version',
+      'renderer_version',
+    ].every((key) => binding.template_identity?.[key] === candidate.template_identity?.[key])
+  );
   const blocked =
     !canRead ||
     state.selected?.state === 'archived' ||
@@ -196,7 +245,7 @@ export function ReportExportPanel({ state, controller }) {
     receipt.acknowledgement_id === ack.acknowledgement_id &&
     receipt.render_request_digest === candidate.render_request_digest &&
     receipt.projection_digest === candidate.projection_digest;
-  const formKey = `${state.selected?.case_id}:${candidate?.artifact_id}:${candidate?.revision_decimal}:${ack?.acknowledgement_id}`;
+  const formKey = `${state.selected?.case_id}:${candidate?.artifact_id}:${candidate?.revision_decimal}:${pending?.acknowledgement_id ?? ack?.acknowledgement_id}`;
   return (
     <section className="panel export-panel" aria-labelledby="report-exports-heading">
       <div className="panel-heading">
@@ -213,7 +262,7 @@ export function ReportExportPanel({ state, controller }) {
         Case-owned export history. Open an exact export to check its current lifecycle; history is
         not filtered by the open analysis snapshot.
       </p>
-      {!eligible && (
+      {!pending && !eligible && (
         <p>
           Open the current available candidate and its exact acknowledgement before requesting
           export.
@@ -223,7 +272,7 @@ export function ReportExportPanel({ state, controller }) {
         key={formKey}
         state={state}
         controller={controller}
-        eligible={eligible && (!pending || pendingScope)}
+        eligible={pending ? replayEligible : eligible}
         blocked={blocked}
         retryId={pending?.retry_of_export_id ?? null}
       />
@@ -385,8 +434,17 @@ export function ReportExportPanel({ state, controller }) {
         <section aria-label="Pending report export">
           <p role="status">
             An export request is pending. A lost response does not mean no export exists. Restore
-            the exact original candidate and acknowledgement before replay.
+            the exact original binding and candidate metadata before replay. Re-enter the original
+            audience and purpose. The server revalidates the original saved acknowledgement; a new
+            inspection or acknowledgement is not implied.
           </p>
+          <button
+            type="button"
+            disabled={!pendingScope || state.sending || state.reportExportRecovery !== 'ready'}
+            onClick={() => controller.openReportExportRecovery()}
+          >
+            Load original export inputs
+          </button>
           <button
             type="button"
             disabled={state.sending}

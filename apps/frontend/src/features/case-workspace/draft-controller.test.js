@@ -1933,3 +1933,123 @@ describe('exact report candidate controller', () => {
     expect(contextState(h).reportCandidateReceipt).toBeNull();
   });
 });
+
+it('replays lost export intent after reconnect and exposes only verified final bytes', async () => {
+  const h = harness(),
+    f = candidateControllerFixture(),
+    c = h.controller,
+    posts = [];
+  const base = '/cases/' + id(10) + '/integrated-exact-exports',
+    exportId = id(149);
+  const use = { audience: 'internal', purpose: 'Case review', retry_of_export_id: null };
+  const m = f.metadata,
+    when = '2027-01-01T00:00:00Z';
+  const pins = {
+    export_id: exportId,
+    artifact_id: m.artifact_id,
+    artifact_revision: m.revision,
+    artifact_sha256: m.artifact_sha256,
+    report_type: m.report_type,
+    candidate_only: true,
+    release_certified: false,
+  };
+  const ready = {
+    ...pins,
+    contract_version: 'integrated-exact-export-status-v1',
+    status: 'ready',
+    state_revision: 3,
+    grant_status: 'expired',
+    original_authorization_deadline: when,
+    created_at: when,
+    observed_at: when,
+    attempt_no: 1,
+    max_attempts: 3,
+    next_available_at: when,
+    ready_at: when,
+    acceptance_kind: 'ordinary',
+  };
+  const clean = (value, status) => {
+    const r = response(value, status);
+    r.headers.set('cache-control', 'no-store');
+    return r;
+  };
+  let denied = false;
+  useApprovedFixtures(
+    h,
+    (path, init) => {
+      if (path === f.registerPath) return response(m);
+      if (path === f.artifactPath + '/preview-acknowledgements') return response(f.ack(id(999)));
+      if (path === f.artifactPath + '/export-requests') {
+        posts.push(init);
+        if (posts.length === 1) throw Error('Synthetic response loss');
+        return clean(
+          {
+            ...pins,
+            contract_version: 'integrated-exact-export-admission-receipt-v2',
+            envelope_digest: 'c'.repeat(64),
+            acknowledgement_id: id(131),
+            render_request_digest: m.render_request_digest,
+            projection_digest: m.projection_digest,
+            authorization_deadline: when,
+          },
+          202,
+        );
+      }
+      if (path === base + '?limit=10')
+        return clean({
+          contract_version: 'integrated-exact-export-history-page-v1',
+          as_of: when,
+          observed_at: when,
+          items: [ready],
+          has_more: false,
+          next_cursor: null,
+          candidate_only: true,
+          release_certified: false,
+        });
+      if (path === base + '/' + exportId + '/metadata')
+        return denied ? response({}, 403) : clean(ready);
+      if (path === base + '/' + exportId + '/download') {
+        const r = f.chunk();
+        r.headers.set('etag', '"integrated-exact-export-v1.3.' + m.artifact_sha256 + '"');
+        return r;
+      }
+      return f.route(path);
+    },
+    [f.snapshot],
+  );
+  await openCandidateBinding(h);
+  await c.requestReportExport(use);
+  expect(posts).toHaveLength(0);
+  await c.prepareReportCandidate();
+  await c.loadReportCandidatePreview();
+  await c.acknowledgeReportCandidate(true);
+  await c.requestReportExport(use);
+  expect(posts).toHaveLength(1);
+  const saved = h.data.get('report-export-pending-v1');
+  expect(saved).toBeTruthy();
+  expect(saved).not.toContain(use.purpose);
+  await c.connect();
+  await c.select(contextState(h).cases.items[0]);
+  await openForContext(h);
+  await c.openReportExportRecovery();
+  expect(contextState(h).reportCandidateMetadata.status).toBe('ready');
+  expect(contextState(h).reportCandidateAcknowledgement).toBeNull();
+  await c.replayReportExport({ ...use, purpose: 'Different purpose' });
+  expect(posts).toHaveLength(1);
+  await c.replayReportExport(use);
+  expect(posts).toHaveLength(2);
+  expect(posts[1].body).toBe(posts[0].body);
+  expect(posts[1].headers['Idempotency-Key']).toBe(posts[0].headers['Idempotency-Key']);
+  expect(contextState(h).reportExportReceipt?.export_id).toBe(exportId);
+  expect(h.data.has('report-export-pending-v1')).toBe(false);
+  expect(contextState(h).reportExportDownload.status).toBe('idle');
+  await c.refreshReportExports();
+  await c.openReportExport(contextState(h).reportExports.items[0]);
+  expect(contextState(h).reportExportDetail.value?.grant_status).toBe('expired');
+  await c.loadReportExportDownload();
+  expect(contextState(h).reportExportDownload.value?.bytes).toEqual(f.payload);
+  denied = true;
+  await c.refreshReportExportStatus();
+  expect(contextState(h).reportExportDetail.status).toBe('unavailable');
+  expect(contextState(h).reportExportDownload.value).toBeNull();
+});

@@ -3,6 +3,7 @@ import {
   reportContextRecoveryBlocks,
   reportAssociationRecoveryBlocks,
   reportBindingRecoveryBlocks,
+  reportExportRecoveryBlocks,
 } from './protocol.js';
 
 const MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -141,6 +142,7 @@ export function ReportCandidatePanel({ state, controller }) {
     reportContextRecoveryBlocks(state) ||
     reportAssociationRecoveryBlocks(state) ||
     reportBindingRecoveryBlocks(state) ||
+    reportExportRecoveryBlocks(state) ||
     ['subject', 'manual', 'authoring', 'offline', 'review', ''].some((lane) => {
       const k = lane ? `${lane}Recovery` : 'recovery';
       return (

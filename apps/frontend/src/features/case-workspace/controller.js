@@ -69,6 +69,24 @@ import {
   assembleCandidateChunks,
 } from './report-candidate-protocol.js';
 import {
+  REPORT_EXPORT_STORAGE_KEY,
+  prepareReportExport,
+  rebuildReportExport,
+  parseReportExportPending,
+  parseReportExportReceipt,
+  reportExportRecoveryBindingPath,
+  parseReportExportRecoveryBindingDetail,
+} from './report-export-admission-protocol.js';
+import {
+  integratedExportHistoryPath,
+  parseIntegratedExportHistory,
+  integratedExportStatusPath,
+  parseIntegratedExportStatus,
+  integratedExportDownloadRequest,
+  parseIntegratedExportChunk,
+  assembleIntegratedExportChunks,
+} from './report-export-protocol.js';
+import {
   REVIEW_STORAGE_KEY,
   copyReviewInput,
   prepareReviewAction,
@@ -119,6 +137,18 @@ const page = () => ({
   error: '',
 });
 const evidencePage = () => ({ ...page(), selected: null });
+const emptyReportExports = () => ({
+  status: 'idle',
+  items: [],
+  next_cursor: null,
+  has_more: false,
+  as_of: null,
+  observed_at: null,
+  cursor: null,
+  history: [],
+  error: '',
+  selected: null,
+});
 const emptyDraftDetail = () => ({ status: 'idle', mode: null, value: null, error: '' });
 const emptyApprovedAnalysisDetail = () => ({ status: 'idle', value: null, error: '' });
 const emptyOfflinePreview = () => ({ status: 'idle', value: null, error: '' });
@@ -182,6 +212,12 @@ export function createWorkspaceController({
     reportCandidateRecovery: 'unknown',
     reportCandidateReceipt: null,
     reportCandidateAcknowledgement: null,
+    reportExportPending: null,
+    reportExportRecovery: 'unknown',
+    reportExportReceipt: null,
+    reportExports: emptyReportExports(),
+    reportExportDetail: emptyApprovedAnalysisDetail(),
+    reportExportDownload: emptyApprovedAnalysisDetail(),
     manualBases: evidencePage(),
     manualReceipt: null,
     subjectPending: null,
@@ -229,6 +265,9 @@ export function createWorkspaceController({
       reportBindingDetail: 0,
       reportCandidateMetadata: 0,
       reportCandidatePreview: 0,
+      reportExports: 0,
+      reportExportDetail: 0,
+      reportExportDownload: 0,
     },
     caseGeneration = 0,
     locked = false,
@@ -243,7 +282,8 @@ export function createWorkspaceController({
     reportContextDiscardRequired = false,
     reportAssociationDiscardRequired = false,
     reportBindingDiscardRequired = false,
-    reportCandidateDiscardRequired = false;
+    reportCandidateDiscardRequired = false,
+    reportExportDiscardRequired = false;
   const emit = (patch) => {
     const next = { ...state, ...patch };
     if (
@@ -324,6 +364,28 @@ export function createWorkspaceController({
       next.reportCandidatePreview = emptyApprovedAnalysisDetail();
       next.reportCandidateAcknowledgement = null;
     }
+    if (
+      next.auth !== state.auth ||
+      next.session !== state.session ||
+      next.selected !== state.selected
+    ) {
+      serial.reportExports++;
+      serial.reportExportDetail++;
+      serial.reportExportDownload++;
+      next.reportExports = emptyReportExports();
+      next.reportExportDetail = emptyApprovedAnalysisDetail();
+      next.reportExportDownload = emptyApprovedAnalysisDetail();
+      next.reportExportReceipt = null;
+    } else if (next.reportExports.selected !== state.reportExports.selected) {
+      serial.reportExportDetail++;
+      serial.reportExportDownload++;
+      next.reportExportDetail = emptyApprovedAnalysisDetail();
+      next.reportExportDownload = emptyApprovedAnalysisDetail();
+    }
+    if (next.reportExportDetail !== state.reportExportDetail) {
+      serial.reportExportDownload++;
+      next.reportExportDownload = emptyApprovedAnalysisDetail();
+    }
     state = next;
     listeners.forEach((fn) => fn());
   };
@@ -347,10 +409,12 @@ export function createWorkspaceController({
     storage.removeItem(REPORT_ASSOCIATION_STORAGE_KEY);
     storage.removeItem(REPORT_BINDING_STORAGE_KEY);
     storage.removeItem(REPORT_CANDIDATE_STORAGE_KEY);
+    storage.removeItem(REPORT_EXPORT_STORAGE_KEY);
     if (
       storage.getItem(REPORT_ASSOCIATION_STORAGE_KEY) !== null ||
       storage.getItem(REPORT_BINDING_STORAGE_KEY) !== null ||
       storage.getItem(REPORT_CANDIDATE_STORAGE_KEY) !== null ||
+      storage.getItem(REPORT_EXPORT_STORAGE_KEY) !== null ||
       storage.getItem(REPORT_CONTEXT_STORAGE_KEY) !== null ||
       storage.getItem(DRAFT_SAVE_STORAGE_KEY) !== null ||
       storage.getItem(OFFLINE_STORAGE_KEY) !== null ||
@@ -1151,8 +1215,10 @@ export function createWorkspaceController({
     association = true,
     binding = true,
     candidate = true,
+    exportLane = true,
   } = {}) {
     return (
+      (!exportLane || reportExportLaneClear()) &&
       (!association || reportAssociationLaneClear({ binding, candidate })) &&
       !clearRecoveryRequired &&
       !subjectDiscardRequired &&
@@ -1169,6 +1235,9 @@ export function createWorkspaceController({
         ['authoringPending', 'authoringRecovery', DRAFT_SAVE_STORAGE_KEY],
         ...(candidate
           ? [['reportCandidatePending', 'reportCandidateRecovery', REPORT_CANDIDATE_STORAGE_KEY]]
+          : []),
+        ...(exportLane
+          ? [['reportExportPending', 'reportExportRecovery', REPORT_EXPORT_STORAGE_KEY]]
           : []),
       ].every(
         ([pending, readiness, key]) =>
@@ -1647,6 +1716,462 @@ export function createWorkspaceController({
       return { reportCandidatePending: pending, reportCandidateRecovery: 'ready' };
     } catch {
       return { reportCandidatePending: previous, reportCandidateRecovery: 'unavailable' };
+    }
+  }
+
+  function restoreReportExport(authScope) {
+    let previous = null;
+    try {
+      if (state.reportExportPending)
+        previous = parseReportExportPending(JSON.stringify(state.reportExportPending), authScope);
+    } catch {
+      // A different HUMAN never inherits an uncertain export command.
+    }
+    try {
+      if (reportExportDiscardRequired) {
+        storage.removeItem(REPORT_EXPORT_STORAGE_KEY);
+        if (storage.getItem(REPORT_EXPORT_STORAGE_KEY) !== null) throw new Error('Removal failed.');
+        reportExportDiscardRequired = false;
+        previous = null;
+      }
+      const raw = storage.getItem(REPORT_EXPORT_STORAGE_KEY);
+      let pending = previous;
+      if (raw !== null) {
+        try {
+          pending = parseReportExportPending(raw, authScope);
+          if (previous && JSON.stringify(previous) !== JSON.stringify(pending))
+            throw new Error('Recovery changed.');
+        } catch {
+          if (previous)
+            return { reportExportPending: previous, reportExportRecovery: 'unavailable' };
+          storage.removeItem(REPORT_EXPORT_STORAGE_KEY);
+          if (storage.getItem(REPORT_EXPORT_STORAGE_KEY) !== null)
+            throw new Error('Removal failed.');
+          pending = null;
+        }
+      }
+      if (pending && raw !== JSON.stringify(pending)) {
+        const saved = JSON.stringify(pending);
+        storage.setItem(REPORT_EXPORT_STORAGE_KEY, saved);
+        if (storage.getItem(REPORT_EXPORT_STORAGE_KEY) !== saved)
+          throw new Error('Readback failed.');
+      }
+      return { reportExportPending: pending, reportExportRecovery: 'ready' };
+    } catch {
+      return { reportExportPending: previous, reportExportRecovery: 'unavailable' };
+    }
+  }
+
+  function reportExportLaneClear() {
+    if (
+      state.reportExportPending ||
+      state.reportExportRecovery !== 'ready' ||
+      reportExportDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return false;
+    try {
+      if (storage.getItem(REPORT_EXPORT_STORAGE_KEY) === null) return true;
+      emit({
+        ...restoreReportExport(scope()),
+        error: 'Resolve the saved report export before sending another command.',
+      });
+    } catch {
+      emit({
+        reportExportRecovery: 'unavailable',
+        error: 'Recheck report export recovery before continuing.',
+      });
+    }
+    return false;
+  }
+
+  function exportReadScope() {
+    if (locked || checkExpiry() || !manualSessionCurrent() || !state.selected) return null;
+    return {
+      workspace_id: state.context.workspace_id,
+      customer_id: state.selected.customer_id,
+      case_id: state.selected.case_id,
+    };
+  }
+
+  function exportReadFence() {
+    const epoch = generation,
+      caseEpoch = caseGeneration;
+    const session = state.session,
+      selected = state.selected;
+    return () =>
+      epoch === generation &&
+      caseEpoch === caseGeneration &&
+      state.session === session &&
+      state.selected === selected &&
+      !checkExpiry() &&
+      manualSessionCurrent();
+  }
+
+  function requireExportNoStore(headers) {
+    if (
+      !headers
+        ?.get('cache-control')
+        ?.split(',')
+        .some((v) => v.trim().toLowerCase() === 'no-store')
+    )
+      throw new Error('Invalid export cache policy.');
+  }
+
+  function exportFailure(error, fallback) {
+    const unavailable = [403, 404, 409, 410, 412, 416].includes(error.status);
+    return {
+      status: unavailable ? 'unavailable' : 'error',
+      value: null,
+      error: unavailable ? 'The export is unavailable with current case access.' : fallback,
+    };
+  }
+
+  async function loadReportExports(position = null, history = []) {
+    const target = exportReadScope();
+    if (!target) return;
+    const principal = state.session.principal_id;
+    const current = exportReadFence(),
+      sequence = ++serial.reportExports;
+    const active = () => sequence === serial.reportExports && current();
+    const cursor = position?.cursor ?? null;
+    emit({
+      reportExports: { ...emptyReportExports(), cursor, position, history, status: 'loading' },
+    });
+    try {
+      const result = await api(integratedExportHistoryPath(target, { cursor }), {
+        limit: 65536,
+        responseParser(raw, _limit, headers) {
+          requireExportNoStore(headers);
+          return parseIntegratedExportHistory(raw, target, principal, hashBytes);
+        },
+      });
+      if (!active()) return;
+      if (position) {
+        const utc = (v) => v.replace(/(?:\.(\d+))?Z$/, (_, f = '') => '.' + f.padEnd(6, '0'));
+        if (
+          result.as_of !== position.as_of ||
+          result.next_cursor === cursor ||
+          result.items.some(
+            (item) =>
+              utc(item.created_at) > utc(position.created_at) ||
+              (utc(item.created_at) === utc(position.created_at) &&
+                item.export_id >= position.export_id),
+          )
+        )
+          throw new Error('Export history traversal changed.');
+      }
+      emit({
+        reportExports: {
+          ...result,
+          cursor,
+          position,
+          history,
+          status: 'ready',
+          error: '',
+          selected: null,
+        },
+      });
+    } catch (error) {
+      if (!active()) return;
+      if (error.status === 401) return expired();
+      emit({
+        reportExports: {
+          ...emptyReportExports(),
+          cursor,
+          position,
+          history,
+          ...exportFailure(error, 'Unable to verify export history. Refresh to retry.'),
+        },
+      });
+    }
+  }
+
+  async function readReportExport(row) {
+    const target = exportReadScope();
+    if (!target || !state.reportExports.items.includes(row)) return;
+    const prior = state.reportExports.selected === row ? state.reportExportDetail.value : null;
+    const current = exportReadFence();
+    emit({ reportExports: { ...state.reportExports, selected: row } });
+    const sequence = ++serial.reportExportDetail;
+    const active = () =>
+      sequence === serial.reportExportDetail && current() && state.reportExports.selected === row;
+    emit({ reportExportDetail: { ...emptyApprovedAnalysisDetail(), status: 'loading' } });
+    try {
+      const value = await api(integratedExportStatusPath(target, row.export_id), {
+        limit: 8192,
+        responseParser(raw, _limit, headers) {
+          requireExportNoStore(headers);
+          return parseIntegratedExportStatus(raw);
+        },
+      });
+      if (!active()) return;
+      if (
+        [
+          'export_id',
+          'artifact_id',
+          'artifact_revision_decimal',
+          'artifact_sha256',
+          'report_type',
+        ].some((key) => value[key] !== row[key]) ||
+        BigInt(value.state_revision_decimal) < BigInt((prior ?? row).state_revision_decimal)
+      )
+        throw new Error('Export identity or revision changed.');
+      emit({ reportExportDetail: { status: 'ready', value, error: '' } });
+    } catch (error) {
+      if (!active()) return;
+      if (error.status === 401) return expired();
+      emit({ reportExportDetail: exportFailure(error, 'Unable to verify this export status.') });
+    }
+  }
+
+  async function loadReportExportDownload() {
+    const target = exportReadScope();
+    const detail = state.reportExportDetail;
+    const status = detail.value;
+    if (!target || detail.status !== 'ready' || status?.status !== 'ready') return;
+    const current = exportReadFence(),
+      sequence = ++serial.reportExportDownload;
+    const active = () =>
+      sequence === serial.reportExportDownload && current() && state.reportExportDetail === detail;
+    emit({ reportExportDownload: { ...emptyApprovedAnalysisDetail(), status: 'loading' } });
+    const chunks = [],
+      deadline = now() + 120000;
+    try {
+      let offset = 0,
+        total = null;
+      do {
+        if (!active()) return;
+        if (now() >= deadline) throw new Error('Export download expired.');
+        const request = integratedExportDownloadRequest(target, status, offset);
+        const chunk = await api(request.path, {
+          limit: request.max_bytes,
+          status: 206,
+          headers: { Range: request.range, 'If-Match': request.if_match },
+          binaryParser: (data, headers, code) =>
+            parseIntegratedExportChunk(data, headers, status, offset, code),
+        });
+        if (!active()) return;
+        if (total !== null && chunk.total !== total) throw new Error('Export size changed.');
+        total = chunk.total;
+        offset = chunk.end + 1;
+        chunks.push(chunk);
+        if (chunks.length > 400 || now() >= deadline)
+          throw new Error('Export download limit exceeded.');
+      } while (offset < total);
+      const bytes = await assembleIntegratedExportChunks(chunks, status, hashBytes);
+      if (!active()) return;
+      if (now() >= deadline) throw new Error('Export download expired.');
+      emit({
+        reportExportDownload: {
+          status: 'ready',
+          error: '',
+          value: {
+            bytes,
+            export_id: status.export_id,
+            artifact_sha256: status.artifact_sha256,
+            state_revision_decimal: status.state_revision_decimal,
+            verified: true,
+          },
+        },
+      });
+    } catch (error) {
+      if (!active()) return;
+      if (error.status === 401) return expired();
+      emit({ reportExportDownload: exportFailure(error, 'Unable to verify the exported DOCX.') });
+    }
+  }
+
+  function exportOtherLanesReady() {
+    return (
+      reportContextOtherLanesReady({ exportLane: false, candidate: false, association: false }) &&
+      reportCandidateLaneClear() &&
+      reportContextLaneClear() &&
+      reportAssociationLaneClear()
+    );
+  }
+
+  async function sendReportExport(input, replay = false) {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      state.selected?.state === 'archived' ||
+      state.reportExportRecovery !== 'ready' ||
+      reportExportDiscardRequired ||
+      clearRecoveryRequired
+    )
+      return;
+    let pending = state.reportExportPending;
+    if (replay !== !!pending || (!replay && !reportExportLaneClear())) return;
+    const base = reportContextTarget(),
+      detail = state.reportBindingDetail,
+      metadata = state.reportCandidateMetadata;
+    const acknowledgement = state.reportCandidateAcknowledgement;
+    if (
+      !base ||
+      detail.status !== 'ready' ||
+      metadata.status !== 'ready' ||
+      (!replay && !acknowledgement)
+    )
+      return;
+    if (!replay && !state.reportBindings.items.includes(state.reportBindings.selected)) return;
+    const use = {
+      audience: input?.audience,
+      purpose: input?.purpose,
+      retry_of_export_id: input?.retry_of_export_id,
+    };
+    const retryDetail = state.reportExportDetail;
+    const current = exportReadFence();
+    const active = () =>
+      current() &&
+      reportContextTarget()?.snapshot === base.snapshot &&
+      state.reportBindingDetail === detail &&
+      state.reportCandidateMetadata === metadata &&
+      (replay || state.reportCandidateAcknowledgement === acknowledgement) &&
+      (replay || !use.retry_of_export_id || state.reportExportDetail === retryDetail);
+    const target = { binding: detail.value, metadata: metadata.value, acknowledgement };
+    const csrf = verifiedSessionCsrf,
+      epoch = generation;
+    locked = true;
+    emit({ sending: true, error: '', message: '' });
+    try {
+      if (!exportOtherLanesReady()) throw new Error('Resolve other saved commands.');
+      if (
+        !replay &&
+        use.retry_of_export_id !== null &&
+        (state.reportExportReceipt?.export_id !== use.retry_of_export_id ||
+          retryDetail.value?.export_id !== use.retry_of_export_id ||
+          !['restricted', 'blocked', 'failed', 'cancelled', 'expired'].includes(
+            retryDetail.value.status,
+          ))
+      )
+        throw new Error('Select the original terminal export.');
+      const command = replay
+        ? await rebuildReportExport(pending, base.scope, target, use, hashBytes)
+        : await prepareReportExport(base.scope, target, use, randomUUID, hashBytes);
+      if (!active()) return;
+      pending = command.pending;
+      const saved = JSON.stringify(pending);
+      if (
+        !exportOtherLanesReady() ||
+        storage.getItem(REPORT_EXPORT_STORAGE_KEY) !== (replay ? saved : null)
+      )
+        throw new Error('Export recovery changed.');
+      if (!replay) {
+        emit({ reportExportPending: pending });
+        if (!active()) return;
+        storage.setItem(REPORT_EXPORT_STORAGE_KEY, saved);
+      }
+      if (
+        !active() ||
+        !exportOtherLanesReady() ||
+        storage.getItem(REPORT_EXPORT_STORAGE_KEY) !== saved
+      )
+        throw new Error('Export recovery could not be verified.');
+      const receipt = await api(command.path, {
+        method: 'POST',
+        status: 202,
+        limit: 65536,
+        body: command.body,
+        headers: { ...command.headers, 'X-CSRF-Token': csrf },
+        responseParser: (raw, _limit, headers) => {
+          requireExportNoStore(headers);
+          return parseReportExportReceipt(raw, base.scope, target, pending, use, hashBytes);
+        },
+      });
+      if (!active()) return;
+      if (storage.getItem(REPORT_EXPORT_STORAGE_KEY) !== saved)
+        throw new Error('Export recovery changed.');
+      storage.removeItem(REPORT_EXPORT_STORAGE_KEY);
+      if (storage.getItem(REPORT_EXPORT_STORAGE_KEY) !== null)
+        throw new Error('Export recovery could not be cleared.');
+      emit({
+        reportExportPending: null,
+        reportExportReceipt: receipt,
+        message: 'Export request admitted. Open export history to check its status.',
+        error: '',
+      });
+    } catch (error) {
+      if (!active()) return;
+      if (error.status === 401) return expired();
+      emit({
+        error:
+          'Unable to verify export admission. Check the original inputs or recover the saved request.',
+        message: '',
+      });
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
+  async function openReportExportRecovery() {
+    if (
+      locked ||
+      checkExpiry() ||
+      !manualSessionCurrent() ||
+      state.reportExportRecovery !== 'ready'
+    )
+      return;
+    const pending = state.reportExportPending,
+      base = reportContextTarget();
+    if (!pending || !base) return;
+    const current = exportReadFence();
+    const sequence = ++serial.reportBindingDetail;
+    const active = () =>
+      current() &&
+      state.reportExportPending === pending &&
+      state.reportExportRecovery === 'ready' &&
+      reportContextTarget()?.snapshot === base.snapshot &&
+      sequence === serial.reportBindingDetail;
+    let metadataSequence = null;
+    try {
+      const path = reportExportRecoveryBindingPath(pending, base.scope);
+      emit({
+        reportBindings: { ...state.reportBindings, selected: null },
+        reportBindingDetail: { ...emptyApprovedAnalysisDetail(), status: 'loading' },
+      });
+      const binding = await api(path, {
+        limit: 3 * 1024 * 1024,
+        responseParser: (raw) =>
+          parseReportExportRecoveryBindingDetail(
+            raw,
+            base.scope,
+            pending,
+            base.snapshot,
+            hashBytes,
+          ),
+      });
+      if (!active()) return;
+      emit({
+        reportBindings: { ...state.reportBindings, selected: binding.header },
+        reportBindingDetail: { status: 'ready', value: binding, error: '' },
+      });
+      metadataSequence = ++serial.reportCandidateMetadata;
+      const value = await api(candidateMetadataPath(base.scope, pending.artifact_id), {
+        limit: 65536,
+        responseParser: (raw, _limit, headers) =>
+          parseReportCandidateMetadata(raw, base.scope, binding, headers),
+      });
+      if (!active() || metadataSequence !== serial.reportCandidateMetadata) return;
+      if (
+        value.artifact_id !== pending.artifact_id ||
+        value.revision_decimal !== pending.artifact_revision_decimal ||
+        value.artifact_sha256 !== pending.artifact_sha256
+      )
+        throw new Error('Original artifact changed.');
+      emit({ reportCandidateMetadata: { status: 'ready', value, error: '' }, error: '' });
+    } catch (error) {
+      if (
+        !active() ||
+        (metadataSequence !== null && metadataSequence !== serial.reportCandidateMetadata)
+      )
+        return;
+      if (error.status === 401) return expired();
+      emit({
+        reportBindingDetail: exportFailure(error, 'Unable to restore the original export inputs.'),
+      });
     }
   }
 
@@ -3326,7 +3851,8 @@ export function createWorkspaceController({
   }
 
   function authoringLaneClear() {
-    if (!reportAssociationLaneClear() || !reportContextLaneClear()) return false;
+    if (!reportExportLaneClear() || !reportAssociationLaneClear() || !reportContextLaneClear())
+      return false;
     if (
       state.authoringPending ||
       state.authoringRecovery !== 'ready' ||
@@ -4175,6 +4701,9 @@ export function createWorkspaceController({
       const candidateRecovered = clearRecoveryRequired
         ? { reportCandidatePending: null, reportCandidateRecovery: 'unavailable' }
         : restoreReportCandidate(selectedScope);
+      const exportRecovered = clearRecoveryRequired
+        ? { reportExportPending: null, reportExportRecovery: 'unavailable' }
+        : restoreReportExport(selectedScope);
       emit({
         context,
         session,
@@ -4189,6 +4718,7 @@ export function createWorkspaceController({
         ...associationRecovered,
         ...bindingRecovered,
         ...candidateRecovered,
+        ...exportRecovered,
         auth: 'ready',
         message,
         error: '',
@@ -4742,6 +5272,52 @@ export function createWorkspaceController({
       if (clearRecoveryRequired) return connect();
       emit({ ...restoreReportContext(scope()), error: '', message: '' });
     },
+    refreshReportExports() {
+      return loadReportExports();
+    },
+    nextReportExports() {
+      const value = state.reportExports,
+        last = value.items.at(-1);
+      if (value.status === 'ready' && value.next_cursor && last)
+        return loadReportExports(
+          {
+            cursor: value.next_cursor,
+            as_of: value.as_of,
+            created_at: last.created_at,
+            export_id: last.export_id,
+          },
+          [...value.history, value.position ?? null].slice(-100),
+        );
+    },
+    previousReportExports() {
+      const { history } = state.reportExports;
+      if (history.length) return loadReportExports(history.at(-1), history.slice(0, -1));
+    },
+    openReportExport: readReportExport,
+    refreshReportExportStatus() {
+      if (state.reportExports.selected) return readReportExport(state.reportExports.selected);
+    },
+    closeReportExport() {
+      if (!locked) emit({ reportExports: { ...state.reportExports, selected: null } });
+    },
+    loadReportExportDownload,
+    openReportExportRecovery,
+    requestReportExport(use) {
+      return sendReportExport(use);
+    },
+    replayReportExport(use) {
+      return sendReportExport(use, true);
+    },
+    discardReportExport() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      reportExportDiscardRequired = true;
+      emit(restoreReportExport(scope()));
+    },
+    recheckReportExportStorage() {
+      if (locked || checkExpiry() || !manualSessionCurrent()) return;
+      if (clearRecoveryRequired) return connect();
+      emit(restoreReportExport(scope()));
+    },
     refreshReportBindings() {
       return loadReportBindings(state.reportBindings.after, state.reportBindings.history);
     },
@@ -5046,6 +5622,8 @@ export function createWorkspaceController({
         reportBindingRecovery: 'unknown',
         reportCandidatePending: null,
         reportCandidateRecovery: 'unknown',
+        reportExportPending: null,
+        reportExportRecovery: 'unknown',
         pending: null,
         recovery: 'unknown',
         message: '',

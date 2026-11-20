@@ -3,6 +3,7 @@ import {
   reportContextRecoveryBlocks,
   reportAssociationRecoveryBlocks,
   reportCandidateRecoveryBlocks,
+  reportExportRecoveryBlocks,
 } from './protocol.js';
 
 const views = [
@@ -222,6 +223,7 @@ export function ReportBindingPanel({ state, controller }) {
     reportContextRecoveryBlocks(state) ||
     reportAssociationRecoveryBlocks(state) ||
     reportCandidateRecoveryBlocks(state) ||
+    reportExportRecoveryBlocks(state) ||
     !!state.pending ||
     ['subject', 'manual', 'authoring', 'offline', 'review', ''].some((lane) => {
       const recoveryKey = lane ? `${lane}Recovery` : 'recovery';

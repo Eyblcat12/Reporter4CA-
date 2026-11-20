@@ -3,6 +3,7 @@ import {
   reportContextRecoveryBlocks,
   reportBindingRecoveryBlocks,
   reportCandidateRecoveryBlocks,
+  reportExportRecoveryBlocks,
 } from './protocol.js';
 
 const relations = [
@@ -271,7 +272,8 @@ export function ReportAssociationPanel({ state, controller }) {
     !pendingMatches ||
     reportContextRecoveryBlocks(state) ||
     reportBindingRecoveryBlocks(state) ||
-    reportCandidateRecoveryBlocks(state);
+    reportCandidateRecoveryBlocks(state) ||
+    reportExportRecoveryBlocks(state);
   const rows = (page.items ?? []).filter(
     (item) =>
       item.snapshot_id === snapshot?.snapshot_id &&

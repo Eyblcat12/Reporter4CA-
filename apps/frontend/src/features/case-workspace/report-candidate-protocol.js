@@ -5,6 +5,7 @@ import { parseReportBindingPage } from './report-binding-protocol.js';
 export const REPORT_CANDIDATE_STORAGE_KEY = 'report-candidate-pending-v1';
 const bindings = new WeakMap(),
   metadataValues = new WeakMap(),
+  acknowledgements = new WeakMap(),
   chunks = new WeakMap();
 const need = (v) => {
   if (!v) throw new Error('Invalid report candidate or recovery.');
@@ -648,7 +649,70 @@ export async function parseReportCandidateReceipt(raw, scope, target, pending) {
     artifact_size_bytes: Number(int(v.artifact_size_bytes, true, String(MAX_SIZE))),
   };
   for (const k of ['artifact_revision', 'context_revision', 'policy_epoch']) delete r[k];
-  return Object.freeze(r);
+  const result = Object.freeze(r);
+  acknowledgements.set(result, v);
+  return result;
+}
+
+export function verifiedCandidateExportSource(scope, binding, metadata) {
+  const o = owner(scope);
+  const b = bindingRaw(binding);
+  const m = metadataRaw(metadata);
+  need(
+    binding.scope.workspace_id === o.workspace_id &&
+      binding.scope.customer_id === o.customer_id &&
+      binding.scope.case_id === o.case_id &&
+      b.snapshot_refs[0].snapshot_id === o.snapshot_id &&
+      b.snapshot_refs[0].content_digest === o.snapshot_content_digest,
+  );
+  metadataCheck(m, o, binding);
+  need(m.status === 'available' && m.integrity_outcome === 'verified');
+  return c.canonical({ metadata: m, language: b.language });
+}
+
+export function verifiedCandidateExportAcknowledgement(scope, metadata, acknowledgement) {
+  const o = owner(scope);
+  const m = metadataRaw(metadata);
+  const a = acknowledgements.get(acknowledgement);
+  need(a);
+  checkScope(m.scope, o);
+  need(
+    m.requester_id === o.principal_id &&
+      m.snapshot_id === o.snapshot_id &&
+      m.snapshot_content_digest === o.snapshot_content_digest &&
+      m.status === 'available' &&
+      m.integrity_outcome === 'verified',
+  );
+  checkScope(a.scope, o);
+  need(
+    a.principal_id === o.principal_id &&
+      a.candidate_only === true &&
+      a.release_certified === false &&
+      a.contract_version === 'artifact.integrated_exact.preview_ack.v2' &&
+      a.statement === 'acknowledge-exact-integrated-candidate-v2',
+  );
+  const pairs = [
+    ['artifact_id', 'artifact_id'],
+    ['artifact_revision', 'revision'],
+    ['artifact_sha256', 'artifact_sha256'],
+    ['artifact_size_bytes', 'artifact_size_bytes'],
+    ['manifest_digest', 'manifest_digest'],
+    ['binding_id', 'binding_id'],
+    ['binding_digest', 'binding_digest'],
+    ['report_context_id', 'report_context_id'],
+    ['context_revision', 'context_revision'],
+    ['inventory_context_digest', 'inventory_context_digest'],
+    ['authority_digest', 'authority_digest'],
+    ['snapshot_id', 'snapshot_id'],
+    ['snapshot_content_digest', 'snapshot_content_digest'],
+    ['template_identity', 'template_identity'],
+    ['report_type', 'report_type'],
+    ['render_request_digest', 'render_request_digest'],
+    ['projection_digest', 'projection_digest'],
+  ];
+  for (const [ackField, metadataField] of pairs)
+    need(c.canonical(a[ackField]) === c.canonical(m[metadataField]));
+  return a.acknowledgement_id;
 }
 export function parseCandidateChunk(data, headers, metadata, start, end) {
   const m = metadataRaw(metadata);

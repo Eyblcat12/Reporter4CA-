@@ -3,6 +3,7 @@ import {
   reportAssociationRecoveryBlocks,
   reportBindingRecoveryBlocks,
   reportCandidateRecoveryBlocks,
+  reportExportRecoveryBlocks,
 } from './protocol.js';
 
 const emptyInput = () => ({
@@ -141,6 +142,7 @@ function Editor({ base, state, controller, canRead, listedRevision }) {
     !reportAssociationRecoveryBlocks(state) &&
     !reportBindingRecoveryBlocks(state) &&
     !reportCandidateRecoveryBlocks(state) &&
+    !reportExportRecoveryBlocks(state) &&
     state.selected?.state !== 'archived' &&
     (!stale || !!pending) &&
     (!pending || pending.operation !== 'save' || !!base);
