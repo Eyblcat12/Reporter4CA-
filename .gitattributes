@@ -20,3 +20,4 @@
 *.jpeg binary
 
 third_party/licenses/docxtpl-LGPL-2.1.txt text eol=lf
+apps/backend/requirements-enterprise-cp315.lock.txt text eol=lf
