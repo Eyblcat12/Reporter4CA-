@@ -11,6 +11,7 @@ import os
 import re
 import stat
 import sys
+import sysconfig
 import unicodedata
 from importlib.metadata import distributions
 from pathlib import Path
@@ -222,6 +223,24 @@ def runtime(expected, backend):
     return actual
 
 
+def resource_profile(contract):
+    if contract == "report-paired-resources-input-v1" and sys.version_info[:2] == (3, 12):
+        return "report-paired-service-payload-v1", None, "report-paired-resources-observation-v1"
+    if (
+        contract == "report-paired-resources-input-v2"
+        and sys.implementation.name == "cpython"
+        and tuple(sys.version_info) == (3, 15, 2, "final", 0)
+        and sysconfig.get_platform() == "win-amd64"
+        and sysconfig.get_config_var("Py_GIL_DISABLED") == 0
+    ):
+        return (
+            "report-paired-service-payload-v2",
+            "cpython3152-win-amd64-wheels-v1",
+            "report-paired-resources-observation-v2",
+        )
+    deny()
+
+
 def prepare(body):
     if (
         not sys.flags.isolated
@@ -230,7 +249,6 @@ def prepare(body):
         or sys.prefix != sys.base_prefix
         or os.path.normcase(sys.executable)
         != os.path.normcase(getattr(sys, "_base_executable", ""))
-        or sys.version_info[:2] != (3, 12)
         or sys.maxsize <= 2**32
         or os.name != "nt"
         or any("site-packages" in item.lower() for item in sys.path)
@@ -245,9 +263,9 @@ def prepare(body):
             "templates",
             "output_relative",
         }
-        or body["contract_version"] != "report-paired-resources-input-v1"
     ):
         deny()
+    payload_version, wheel_profile, observation_version = resource_profile(body["contract_version"])
     receipt_raw = read(path(body["payload_receipt"]), MAX_BYTES)
     if digest(receipt_raw) != sha(body["payload_receipt_sha256"]):
         deny()
@@ -264,7 +282,7 @@ def prepare(body):
             "service_installed",
             "runtime_qualified",
         }
-        or receipt["contract_version"] != "report-paired-service-payload-v1"
+        or receipt["contract_version"] != payload_version
         or receipt["service_installed"] is not False
         or receipt["runtime_qualified"] is not False
         or type(receipt["source_head"]) is not str
@@ -295,7 +313,7 @@ def prepare(body):
     sys.path.insert(0, str(backend))
     from core.malware_analysis.reporting.paired_payload_builder import validate_dependency_pins
 
-    pins = validate_dependency_pins(receipt["dependencies"])
+    pins = validate_dependency_pins(receipt["dependencies"], profile=wheel_profile)
     expected = {pin.distribution: pin.version for pin in pins}
     runtime(expected, backend)
     from core.malware_analysis.reporting.service_render_profile import select_service_render_profile
@@ -368,7 +386,7 @@ def prepare(body):
             deny()
     inventory(root, receipt["files"], allow_resources=output_relative)
     return {
-        "contract_version": "report-paired-resources-observation-v1",
+        "contract_version": observation_version,
         "source_head": receipt["source_head"],
         "payload_digest": receipt["payload_digest"],
         "resources_root": str(output),
