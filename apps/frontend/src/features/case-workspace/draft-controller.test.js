@@ -1491,7 +1491,9 @@ describe('report binding workspace', () => {
     expect(contextState(h).reportBindingPending).toBeNull();
     expect(contextState(h).reportBindingReceipt.binding_id).toBe(id(120));
   });
-  it('reuses the exact standalone binding command after a lost response', async () => {
+  it('reuses the exact standalone binding command and withholds a mismatched preview', async () => {
+    let denyPreview = true;
+    const previewDigest = createHash('sha256').update(new Uint8Array(512).fill(4)).digest('hex');
     const h = harness();
     const snapshot = bindingSnapshotFixture();
     const posts = [];
@@ -1514,8 +1516,22 @@ describe('report binding workspace', () => {
             items: [pack],
           });
         }
+        if (path === base + '/native-artifacts/' + id(180) + '/preview') {
+          expect(init.headers.Range).toBe('bytes=0-511');
+          expect(init.headers['If-Match']).toBe(`"native-v1.2.${previewDigest}"`);
+          const bytes = new Uint8Array(512).fill(denyPreview ? 5 : 4);
+          const result = response(null, 206, bytes);
+          result.headers.set('etag', init.headers['If-Match']);
+          result.headers.set('cache-control', 'no-store');
+          result.headers.set('content-range', 'bytes 0-511/512');
+          result.headers.set(
+            'content-type',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          );
+          return result;
+        }
         if (path === base + '/standalone-artifacts') {
-          const sha = 'c'.repeat(64);
+          const sha = previewDigest;
           const result = response({
             scope: { workspace_id: workspace, customer_id: customer, case_id: id(10) },
             requester_id: id(5),
@@ -1572,9 +1588,16 @@ describe('report binding workspace', () => {
     expect(contextState(h).standaloneBindingReceipt.binding_id).toBe(bindingReceipt.binding_id);
     await h.controller.createStandaloneArtifact();
     expect(contextState(h).standaloneArtifact.value.artifact_id).toBe(id(180));
+    await h.controller.loadStandalonePreview();
+    expect(contextState(h).standalonePreview.status).toBe('error');
+    expect(contextState(h).standalonePreview.value).toBeNull();
+    denyPreview = false;
+    await h.controller.loadStandalonePreview();
+    expect(contextState(h).standalonePreview.value.bytes).toEqual(new Uint8Array(512).fill(4));
     await h.controller.openApprovedAnalysis(approvedRow(h, 1));
     expect(contextState(h).standaloneBindingReceipt).toBeNull();
     expect(contextState(h).standaloneArtifact.value).toBeNull();
+    expect(contextState(h).standalonePreview.value).toBeNull();
   });
 
   it('ignores a standalone Pack catalog response after opening another approved analysis', async () => {

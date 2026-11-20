@@ -726,17 +726,22 @@ export function parseCandidateChunk(data, headers, metadata, start, end) {
       end < metadata.artifact_size_bytes &&
       end - start + 1 <= 65536,
   );
+  const v = verifyCandidateRange(data, headers, metadata, start, end, etag(metadata));
+  const result = Object.freeze({ start, end, data: v.slice() });
+  chunks.set(result, metadata);
+  return result;
+}
+
+export function verifyCandidateRange(data, headers, metadata, start, end, expectedETag) {
   privateHeaders(headers, MIME);
   need(
-    getHeader(headers, 'etag') === etag(metadata) &&
+    getHeader(headers, 'etag') === expectedETag &&
       getHeader(headers, 'content-range') ===
         `bytes ${start}-${end}/${metadata.artifact_size_bytes}`,
   );
   const v = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
   need(v instanceof Uint8Array && v.byteLength === end - start + 1);
-  const result = Object.freeze({ start, end, data: v.slice() });
-  chunks.set(result, metadata);
-  return result;
+  return v;
 }
 export async function assembleCandidateChunks(values, metadata, hashBytes = c.sha256) {
   metadataRaw(metadata);

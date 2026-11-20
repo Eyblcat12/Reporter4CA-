@@ -169,6 +169,43 @@ function BindingForm({
   );
 }
 
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+function StandalonePreview({ controller, state }) {
+  const artifact = state.standaloneArtifact.value;
+  const preview = state.standalonePreview;
+  const accepted =
+    preview?.status === 'ready' && preview.value.artifact === artifact ? preview.value : null;
+  const [link, setLink] = React.useState(null);
+  React.useEffect(() => {
+    if (!accepted || typeof URL.createObjectURL !== 'function') return;
+    const url = URL.createObjectURL(new Blob([accepted.bytes], { type: DOCX_MIME }));
+    setLink({ accepted, url });
+    return () => URL.revokeObjectURL(url);
+  }, [accepted]);
+
+  return (
+    <>
+      <button
+        type="button"
+        disabled={state.sending || preview?.status === 'loading'}
+        onClick={() => controller.loadStandalonePreview()}
+      >
+        Load standalone DOCX
+      </button>
+      {preview?.status === 'loading' && <p role="status">Verifying DOCX contents…</p>}
+      {preview?.status === 'error' && <p role="alert">{preview.error}</p>}
+      {accepted && link?.accepted === accepted && !state.sending && (
+        <p role="status">
+          <a href={link.url} download={`standalone-candidate-${artifact.artifact_id}.docx`}>
+            Download candidate DOCX for inspection
+          </a>
+        </p>
+      )}
+    </>
+  );
+}
+
 function StandaloneBindingForm({ controller, state }) {
   const [audience, setAudience] = React.useState('');
   return (
@@ -218,6 +255,9 @@ function StandaloneBindingForm({ controller, state }) {
         <p role="status">
           DOCX candidate generated. {state.standaloneArtifact.value.artifact_size_bytes} bytes.
         </p>
+      )}
+      {state.standaloneArtifact?.status === 'ready' && (
+        <StandalonePreview controller={controller} state={state} />
       )}
     </form>
   );

@@ -70,6 +70,7 @@ import {
   candidateMetadataPath,
   parseReportCandidateMetadata,
   parseCandidateChunk,
+  verifyCandidateRange,
   assembleCandidateChunks,
 } from './report-candidate-protocol.js';
 import {
@@ -208,6 +209,7 @@ export function createWorkspaceController({
     standaloneBindingReceipt: null,
     standaloneBindingError: '',
     standaloneArtifact: emptyApprovedAnalysisDetail(),
+    standalonePreview: emptyApprovedAnalysisDetail(),
     reportBindingAssociations: [],
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
@@ -335,6 +337,7 @@ export function createWorkspaceController({
       next.standaloneBindingReceipt = null;
       next.standaloneBindingError = '';
       next.standaloneArtifact = emptyApprovedAnalysisDetail();
+      next.standalonePreview = emptyApprovedAnalysisDetail();
       next.standalonePacks = { status: 'idle', value: null, error: '' };
       Object.assign(next, clearReportContextDetails(), resetReportAssociationDetail(), {
         reportAssociations: evidencePage(),
@@ -349,6 +352,8 @@ export function createWorkspaceController({
         reportCandidateAcknowledgement: null,
       });
     }
+    if (next.standaloneArtifact !== state.standaloneArtifact)
+      next.standalonePreview = emptyApprovedAnalysisDetail();
     if (
       next.auth !== state.auth ||
       next.selected !== state.selected ||
@@ -3047,6 +3052,58 @@ export function createWorkspaceController({
     }
   }
 
+  async function loadStandalonePreview() {
+    if (locked || checkExpiry() || !manualSessionCurrent()) return;
+    const target = reportContextTarget();
+    const artifactState = state.standaloneArtifact;
+    const artifact = artifactState.status === 'ready' ? artifactState.value : null;
+    if (!target || !artifact || state.standalonePreview.status === 'loading') return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const current = () =>
+      reportContextCurrent(target, epoch, caseEpoch) && state.standaloneArtifact === artifactState;
+    const limit = 65536;
+    const deadline = now() + 120000;
+    const total = artifact.artifact_size_bytes;
+    const path = `/cases/${target.scope.case_id}/native-artifacts/${artifact.artifact_id}/preview`;
+    emit({ standalonePreview: { status: 'loading', value: null, error: '' } });
+    try {
+      const bytes = new Uint8Array(total);
+      for (let start = 0; start < total; start += limit) {
+        if (!current()) return;
+        if (now() >= deadline) throw new Error('Standalone preview deadline exceeded.');
+        const end = Math.min(start + limit, total) - 1;
+        const chunk = await api(path, {
+          requestTimeoutMs: Math.min(60000, Math.max(1, deadline - now())),
+          status: 206,
+          limit,
+          headers: { Range: `bytes=${start}-${end}`, 'If-Match': artifact.etag },
+          binaryParser: (data, headers) =>
+            verifyCandidateRange(data, headers, artifact, start, end, artifact.etag),
+        });
+        if (!current()) return;
+        bytes.set(chunk, start);
+      }
+      const actual = await hashBytes(bytes);
+      if (!current()) return;
+      if (actual !== artifact.artifact_sha256 || now() >= deadline)
+        throw new Error('Standalone preview verification failed.');
+      emit({ standalonePreview: { status: 'ready', value: { bytes, artifact }, error: '' } });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        standalonePreview: {
+          status: 'error',
+          value: null,
+          error: [403, 404, 409, 412].includes(error.status)
+            ? 'Current access or candidate revision changed. Generate the candidate again to recheck.'
+            : 'Candidate bytes could not be verified. Retry loading the DOCX.',
+        },
+      });
+    }
+  }
+
   function addReportBindingAssociation() {
     if (locked || checkExpiry() || !manualSessionCurrent()) return;
     const target = reportBindingTarget({
@@ -5221,6 +5278,7 @@ export function createWorkspaceController({
     refreshStandalonePacks,
     createStandaloneBinding,
     createStandaloneArtifact,
+    loadStandalonePreview,
     addReportBindingAssociation,
     removeReportBindingAssociation,
     createReportBinding(input) {

@@ -380,9 +380,10 @@ export function makeAPI(fetcher, cookie) {
           limit > 0 &&
           limit <= 65536),
     );
-    const previewPath = /^\/cases\/([^/]+)\/integrated-exact-artifacts\/([^/]+)\/preview$/.exec(
-      path,
-    );
+    const previewPath =
+      /^\/cases\/([^/]+)\/(?:integrated-exact-artifacts|native-artifacts)\/([^/]+)\/preview$/.exec(
+        path,
+      );
     const candidateMutationPath =
       /^\/cases\/([^/]+)\/integrated-exact-artifacts\/([^/]+)\/(preview-acknowledgements|export-requests)$/.exec(
         path,
