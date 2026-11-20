@@ -399,3 +399,11 @@ footer {
 .binding-panel {
   overflow-wrap: anywhere;
 }
+
+.export-panel {
+  overflow-wrap: anywhere;
+}
+
+.export-panel fieldset {
+  min-inline-size: 0;
+}
