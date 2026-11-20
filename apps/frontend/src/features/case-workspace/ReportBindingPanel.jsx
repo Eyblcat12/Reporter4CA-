@@ -195,7 +195,29 @@ function StandaloneBindingForm({ controller, state }) {
       </button>
       {state.standaloneBindingError && <p role="alert">{state.standaloneBindingError}</p>}
       {state.standaloneBindingReceipt && (
-        <p role="status">Standalone binding created. {state.standaloneBindingReceipt.binding_id}</p>
+        <>
+          <p role="status">
+            Standalone binding created. {state.standaloneBindingReceipt.binding_id}
+          </p>
+          <button
+            type="button"
+            disabled={state.sending || state.selected?.state === 'archived'}
+            onClick={() => controller.createStandaloneArtifact()}
+          >
+            Generate standalone candidate
+          </button>
+        </>
+      )}
+      {state.standaloneArtifact?.status === 'loading' && (
+        <p role="status">Generating DOCX candidate…</p>
+      )}
+      {state.standaloneArtifact?.status === 'error' && (
+        <p role="alert">{state.standaloneArtifact.error}</p>
+      )}
+      {state.standaloneArtifact?.status === 'ready' && (
+        <p role="status">
+          DOCX candidate generated. {state.standaloneArtifact.value.artifact_size_bytes} bytes.
+        </p>
       )}
     </form>
   );

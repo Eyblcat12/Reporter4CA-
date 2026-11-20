@@ -409,7 +409,9 @@ export function makeAPI(fetcher, cookie) {
           uuid(previewPath[2])) ||
         (requestTimeoutMs === 90000 &&
           method === 'POST' &&
-          /^\/cases\/[0-9a-f-]{36}\/integrated-exact-artifacts$/.test(path) &&
+          /^\/cases\/[0-9a-f-]{36}\/(?:integrated-exact-artifacts|standalone-artifacts)$/.test(
+            path,
+          ) &&
           uuid(path.split('/')[2]) &&
           binaryParser === null &&
           !empty),

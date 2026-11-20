@@ -1514,6 +1514,37 @@ describe('report binding workspace', () => {
             items: [pack],
           });
         }
+        if (path === base + '/standalone-artifacts') {
+          const sha = 'c'.repeat(64);
+          const result = response({
+            scope: { workspace_id: workspace, customer_id: customer, case_id: id(10) },
+            requester_id: id(5),
+            artifact_id: id(180),
+            binding_id: bindingReceipt.binding_id,
+            binding_digest: bindingReceipt.binding_digest,
+            report_context_id: bindingReceipt.report_context_id,
+            context_revision: 1,
+            snapshot_id: snapshot.row.snapshot_id,
+            snapshot_content_digest: snapshot.row.content_digest,
+            pack_archive_sha256: 'a'.repeat(64),
+            template_sha256: pack.template_sha256,
+            manifest_digest: 'd'.repeat(64),
+            artifact_sha256: sha,
+            artifact_size_bytes: 512,
+            created_at: '2026-10-20T00:00:00.000000Z',
+            revision: 2,
+            status: 'available',
+            integrity_outcome: 'verified',
+            cancel_generation: 0,
+            deletion_epoch: 0,
+            expires_at: null,
+            candidate_only: true,
+            release_certified: false,
+          });
+          result.headers.set('etag', `"native-v1.2.${sha}"`);
+          result.headers.set('cache-control', 'no-store');
+          return result;
+        }
         if (path === base + '/standalone-bindings') {
           posts.push(init);
           if (posts.length === 1) return Promise.reject(new Error('Lost response'));
@@ -1539,8 +1570,11 @@ describe('report binding workspace', () => {
       audience: 'internal',
     });
     expect(contextState(h).standaloneBindingReceipt.binding_id).toBe(bindingReceipt.binding_id);
+    await h.controller.createStandaloneArtifact();
+    expect(contextState(h).standaloneArtifact.value.artifact_id).toBe(id(180));
     await h.controller.openApprovedAnalysis(approvedRow(h, 1));
     expect(contextState(h).standaloneBindingReceipt).toBeNull();
+    expect(contextState(h).standaloneArtifact.value).toBeNull();
   });
 
   it('ignores a standalone Pack catalog response after opening another approved analysis', async () => {

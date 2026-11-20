@@ -50,6 +50,7 @@ import {
   parseReportTemplateCatalog,
   parseStandalonePackCatalog,
   parseStandaloneBindingReceipt,
+  parseStandaloneArtifactReceipt,
   prepareStandaloneBinding,
   parseReportBindingPage,
   parseReportBindingPending,
@@ -206,6 +207,7 @@ export function createWorkspaceController({
     standalonePacks: { status: 'idle', value: null, error: '' },
     standaloneBindingReceipt: null,
     standaloneBindingError: '',
+    standaloneArtifact: emptyApprovedAnalysisDetail(),
     reportBindingAssociations: [],
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
@@ -332,6 +334,7 @@ export function createWorkspaceController({
       serial.standalonePacks++;
       next.standaloneBindingReceipt = null;
       next.standaloneBindingError = '';
+      next.standaloneArtifact = emptyApprovedAnalysisDetail();
       next.standalonePacks = { status: 'idle', value: null, error: '' };
       Object.assign(next, clearReportContextDetails(), resetReportAssociationDetail(), {
         reportAssociations: evidencePage(),
@@ -2888,7 +2891,11 @@ export function createWorkspaceController({
       reportContextCurrent(target, epoch, caseEpoch);
     emit({
       [field]: { status: 'loading', value: null, error: '' },
-      ...(standalone && { standaloneBindingReceipt: null, standaloneBindingError: '' }),
+      ...(standalone && {
+        standaloneBindingReceipt: null,
+        standaloneBindingError: '',
+        standaloneArtifact: emptyApprovedAnalysisDetail(),
+      }),
     });
     try {
       const parse = standalone ? parseStandalonePackCatalog : parseReportTemplateCatalog;
@@ -2934,7 +2941,12 @@ export function createWorkspaceController({
       reportContextCurrent(target, epoch, caseEpoch) && state.standalonePacks === catalog;
     const csrf = verifiedSessionCsrf;
     locked = true;
-    emit({ sending: true, standaloneBindingReceipt: null, standaloneBindingError: '' });
+    emit({
+      sending: true,
+      standaloneBindingReceipt: null,
+      standaloneBindingError: '',
+      standaloneArtifact: emptyApprovedAnalysisDetail(),
+    });
     try {
       const { body, key } = await prepareStandaloneBinding(
         target,
@@ -2965,6 +2977,69 @@ export function createWorkspaceController({
           : error.status === 409
             ? 'The standalone binding conflicted. Reload the Pack and approved analysis.'
             : 'Binding creation was not confirmed. Retry with the same Pack and audience.',
+      });
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
+  async function createStandaloneArtifact() {
+    if (locked || checkExpiry() || !manualSessionCurrent() || !reportBindingLaneClear()) return;
+    const target = reportContextTarget();
+    const binding = state.standaloneBindingReceipt;
+    const catalog = state.standalonePacks;
+    const pack = catalog.value?.items[0];
+    if (
+      !target ||
+      !binding ||
+      !pack ||
+      state.selected.state === 'archived' ||
+      !reportBindingOtherLanesReady()
+    )
+      return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const current = () =>
+      reportContextCurrent(target, epoch, caseEpoch) &&
+      state.standaloneBindingReceipt === binding &&
+      state.standalonePacks === catalog;
+    const csrf = verifiedSessionCsrf;
+    locked = true;
+    emit({ sending: true, standaloneArtifact: { status: 'loading', value: null, error: '' } });
+    try {
+      const body = JSON.stringify({
+        binding_id: binding.binding_id,
+        expected_binding_digest: binding.binding_digest,
+      });
+      const key = await hashBytes(new TextEncoder().encode(body));
+      if (!current()) return;
+      const receipt = await api(`/cases/${target.scope.case_id}/standalone-artifacts`, {
+        method: 'POST',
+        body,
+        limit: 4096,
+        requestTimeoutMs: 90000,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          'X-Request-ID': randomUUID(),
+          'Idempotency-Key': key,
+        },
+        responseParser: (raw, _, headers) =>
+          parseStandaloneArtifactReceipt(raw, target, binding, pack, headers),
+      });
+      if (current()) emit({ standaloneArtifact: { status: 'ready', value: receipt, error: '' } });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        standaloneArtifact: {
+          status: 'error',
+          value: null,
+          error: [403, 404].includes(error.status)
+            ? 'Current case access does not allow creating the standalone candidate.'
+            : 'Candidate creation was not confirmed. Retry to check the same binding.',
+        },
       });
     } finally {
       locked = false;
@@ -5145,6 +5220,7 @@ export function createWorkspaceController({
     refreshReportTemplates,
     refreshStandalonePacks,
     createStandaloneBinding,
+    createStandaloneArtifact,
     addReportBindingAssociation,
     removeReportBindingAssociation,
     createReportBinding(input) {

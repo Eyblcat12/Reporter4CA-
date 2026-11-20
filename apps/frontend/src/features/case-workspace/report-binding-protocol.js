@@ -172,6 +172,71 @@ export function parseStandaloneBindingReceipt(raw) {
   return c.display(value);
 }
 
+export function parseStandaloneArtifactReceipt(raw, target, binding, pack, headers) {
+  const value = c.raw(raw);
+  c.shape(value, [
+    'scope',
+    'artifact_id',
+    'requester_id',
+    'binding_id',
+    'binding_digest',
+    'report_context_id',
+    'context_revision',
+    'snapshot_id',
+    'snapshot_content_digest',
+    'pack_archive_sha256',
+    'template_sha256',
+    'manifest_digest',
+    'artifact_sha256',
+    'artifact_size_bytes',
+    'created_at',
+    'status',
+    'revision',
+    'cancel_generation',
+    'deletion_epoch',
+    'integrity_outcome',
+    'expires_at',
+    'candidate_only',
+    'release_certified',
+  ]);
+  sameScope(value.scope, target.scope);
+  const revision = c.integer(value.revision, true);
+  const size = Number(c.integer(value.artifact_size_bytes, true));
+  const etag = `"native-v1.${revision}.${value.artifact_sha256}"`;
+  need(
+    uuid(value.artifact_id) &&
+      value.requester_id === target.scope.principal_id &&
+      value.binding_id === binding.binding_id &&
+      value.binding_digest === binding.binding_digest &&
+      value.report_context_id === binding.report_context_id &&
+      c.integer(value.context_revision, true) === '1' &&
+      value.snapshot_id === target.snapshot.snapshot_id &&
+      value.snapshot_content_digest === target.snapshot.content_digest &&
+      value.pack_archive_sha256 === pack.template_key.slice(-64) &&
+      value.template_sha256 === pack.template_sha256 &&
+      c.digest(value.manifest_digest) &&
+      c.digest(value.artifact_sha256) &&
+      size > 0 &&
+      size <= 25 * 1024 * 1024 &&
+      c.utc(value.created_at) &&
+      (value.expires_at === null || c.utc(value.expires_at)) &&
+      value.status === 'available' &&
+      value.integrity_outcome === 'verified' &&
+      c.integer(value.cancel_generation) === '0' &&
+      c.integer(value.deletion_epoch) === '0' &&
+      value.candidate_only === true &&
+      value.release_certified === false &&
+      headers?.get('etag') === etag &&
+      headers.get('cache-control') === 'no-store',
+  );
+  return Object.freeze({
+    artifact_id: value.artifact_id,
+    artifact_sha256: value.artifact_sha256,
+    artifact_size_bytes: size,
+    etag,
+  });
+}
+
 export function parseReportBindingPage(value, scope) {
   c.shape(value, ['contract_version', 'scope', 'items', 'next_after']);
   sameScope(value.scope, scope);
