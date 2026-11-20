@@ -49,6 +49,8 @@ import {
   REPORT_BINDING_STORAGE_KEY,
   parseReportTemplateCatalog,
   parseStandalonePackCatalog,
+  parseStandaloneBindingReceipt,
+  prepareStandaloneBinding,
   parseReportBindingPage,
   parseReportBindingPending,
   prepareReportBinding,
@@ -202,6 +204,8 @@ export function createWorkspaceController({
     reportAssociationReceipt: null,
     reportTemplates: { status: 'idle', value: null, error: '' },
     standalonePacks: { status: 'idle', value: null, error: '' },
+    standaloneBindingReceipt: null,
+    standaloneBindingError: '',
     reportBindingAssociations: [],
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
@@ -326,6 +330,8 @@ export function createWorkspaceController({
       serial.reportContexts++;
       serial.reportAssociations++;
       serial.standalonePacks++;
+      next.standaloneBindingReceipt = null;
+      next.standaloneBindingError = '';
       next.standalonePacks = { status: 'idle', value: null, error: '' };
       Object.assign(next, clearReportContextDetails(), resetReportAssociationDetail(), {
         reportAssociations: evidencePage(),
@@ -2880,7 +2886,10 @@ export function createWorkspaceController({
       caseEpoch === caseGeneration &&
       sequence === serial[field] &&
       reportContextCurrent(target, epoch, caseEpoch);
-    emit({ [field]: { status: 'loading', value: null, error: '' } });
+    emit({
+      [field]: { status: 'loading', value: null, error: '' },
+      ...(standalone && { standaloneBindingReceipt: null, standaloneBindingError: '' }),
+    });
     try {
       const parse = standalone ? parseStandalonePackCatalog : parseReportTemplateCatalog;
       const resource = standalone ? 'standalone-packs' : 'integrated-templates';
@@ -2904,6 +2913,62 @@ export function createWorkspaceController({
             : `Unable to load ${label.toLowerCase()}. Retry to check current access.`,
         },
       });
+    }
+  }
+
+  async function createStandaloneBinding(audience) {
+    if (locked || checkExpiry() || !manualSessionCurrent() || !reportBindingLaneClear()) return;
+    const target = reportContextTarget();
+    const catalog = state.standalonePacks;
+    if (
+      !target ||
+      catalog.status !== 'ready' ||
+      !catalog.value.items.length ||
+      state.selected.state === 'archived' ||
+      !reportBindingOtherLanesReady()
+    )
+      return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const current = () =>
+      reportContextCurrent(target, epoch, caseEpoch) && state.standalonePacks === catalog;
+    const csrf = verifiedSessionCsrf;
+    locked = true;
+    emit({ sending: true, standaloneBindingReceipt: null, standaloneBindingError: '' });
+    try {
+      const { body, key } = await prepareStandaloneBinding(
+        target,
+        catalog.value,
+        audience,
+        hashBytes,
+      );
+      if (!current()) return;
+      const receipt = await api(`/cases/${target.scope.case_id}/standalone-bindings`, {
+        method: 'POST',
+        body,
+        limit: 4096,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CSRF-Token': csrf,
+          'X-Request-ID': randomUUID(),
+          'Idempotency-Key': key,
+        },
+        responseParser: parseStandaloneBindingReceipt,
+      });
+      if (current()) emit({ standaloneBindingReceipt: receipt });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        standaloneBindingError: [403, 404].includes(error.status)
+          ? 'Current case access does not allow this standalone binding.'
+          : error.status === 409
+            ? 'The standalone binding conflicted. Reload the Pack and approved analysis.'
+            : 'Binding creation was not confirmed. Retry with the same Pack and audience.',
+      });
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
     }
   }
 
@@ -5079,6 +5144,7 @@ export function createWorkspaceController({
     },
     refreshReportTemplates,
     refreshStandalonePacks,
+    createStandaloneBinding,
     addReportBindingAssociation,
     removeReportBindingAssociation,
     createReportBinding(input) {

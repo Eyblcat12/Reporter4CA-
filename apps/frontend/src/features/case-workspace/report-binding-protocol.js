@@ -131,6 +131,47 @@ export function parseStandalonePackCatalog(value, scope) {
   );
   return c.display(value);
 }
+export async function prepareStandaloneBinding(target, catalog, audience, hashBytes = c.sha256) {
+  const { snapshot, scope } = target;
+  const pack = parseStandalonePackCatalog(catalog, scope).items[0];
+  const content = snapshot.content;
+  need(
+    pack &&
+      content.schema_version === '1.1' &&
+      ['internal', 'customer'].includes(audience) &&
+      uuid(snapshot.snapshot_id) &&
+      c.digest(snapshot.content_digest),
+  );
+  const body = c.canonical({
+    snapshot_id: snapshot.snapshot_id,
+    expected_content_digest: snapshot.content_digest,
+    selected_claim_ids: content.claims.map(({ id }) => id),
+    selected_indicator_ids: content.indicators.map(({ id }) => id),
+    selected_citation_ids: content.citations.map(({ id }) => id),
+    narrative_variant_id: null,
+    audience,
+    language: content.language,
+    requested_template_identity: pack,
+  });
+  // The server scopes idempotency by actor, case and operation.
+  const key = await hashBytes(new TextEncoder().encode(body));
+  need(c.digest(key));
+  return { body, key };
+}
+
+export function parseStandaloneBindingReceipt(raw) {
+  const value = c.raw(raw);
+  c.shape(value, ['binding_id', 'report_context_id', 'binding_digest', 'revision', 'status']);
+  need(
+    uuid(value.binding_id) &&
+      uuid(value.report_context_id) &&
+      c.digest(value.binding_digest) &&
+      c.integer(value.revision, true) === '1' &&
+      value.status === 'proposed',
+  );
+  return c.display(value);
+}
+
 export function parseReportBindingPage(value, scope) {
   c.shape(value, ['contract_version', 'scope', 'items', 'next_after']);
   sameScope(value.scope, scope);

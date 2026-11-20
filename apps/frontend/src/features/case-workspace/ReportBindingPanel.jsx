@@ -169,6 +169,38 @@ function BindingForm({
   );
 }
 
+function StandaloneBindingForm({ controller, state }) {
+  const [audience, setAudience] = React.useState('');
+  return (
+    <form
+      aria-label="Create standalone binding"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (audience && !state.sending) controller.createStandaloneBinding(audience);
+      }}
+    >
+      <label>
+        Standalone audience
+        <select value={audience} onChange={(event) => setAudience(event.target.value)}>
+          <option value="">Select audience</option>
+          <option value="internal">Internal</option>
+          <option value="customer">Customer</option>
+        </select>
+      </label>
+      <button
+        type="submit"
+        disabled={!audience || state.sending || state.selected?.state === 'archived'}
+      >
+        Create standalone binding
+      </button>
+      {state.standaloneBindingError && <p role="alert">{state.standaloneBindingError}</p>}
+      {state.standaloneBindingReceipt && (
+        <p role="status">Standalone binding created. {state.standaloneBindingReceipt.binding_id}</p>
+      )}
+    </form>
+  );
+}
+
 export function ReportBindingPanel({ state, controller }) {
   if (state.auth !== 'ready' || !state.reportTemplates) return null;
   const catalog = state.reportTemplates;
@@ -299,6 +331,14 @@ export function ReportBindingPanel({ state, controller }) {
                 : 'No standalone Pack is configured for this case.'}
             </p>
           )}
+          {state.standalonePacks.status === 'ready' &&
+            state.standalonePacks.value.items.length > 0 && (
+              <StandaloneBindingForm
+                key={`${snapshot.snapshot_id}:${state.standalonePacks.value.items[0].template_key}`}
+                controller={controller}
+                state={state}
+              />
+            )}
         </section>
       )}
       {!context && <p>Open an owned current report context.</p>}

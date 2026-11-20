@@ -1491,6 +1491,58 @@ describe('report binding workspace', () => {
     expect(contextState(h).reportBindingPending).toBeNull();
     expect(contextState(h).reportBindingReceipt.binding_id).toBe(id(120));
   });
+  it('reuses the exact standalone binding command after a lost response', async () => {
+    const h = harness();
+    const snapshot = bindingSnapshotFixture();
+    const posts = [];
+    const base = `/cases/${id(10)}`;
+    const pack = {
+      kind: 'pack',
+      pack_id: 'sample',
+      pack_version: '1.0.0',
+      renderer_version: 'malware-analysis-v2',
+      template_key: `rptpack:sample:1.0.0:${'a'.repeat(64)}`,
+      template_sha256: 'b'.repeat(64),
+    };
+    useApprovedFixtures(
+      h,
+      (path, init) => {
+        if (path === base + '/reporting/standalone-packs') {
+          return response({
+            contract_version: 'case-standalone-pack-catalog-v1',
+            scope: { workspace_id: workspace, customer_id: customer, case_id: id(10) },
+            items: [pack],
+          });
+        }
+        if (path === base + '/standalone-bindings') {
+          posts.push(init);
+          if (posts.length === 1) return Promise.reject(new Error('Lost response'));
+          return response(bindingReceipt);
+        }
+        return undefined;
+      },
+      [snapshot, approvedFixture(41)],
+    );
+    await selected(h);
+    await openForContext(h);
+    await h.controller.refreshStandalonePacks();
+    await h.controller.createStandaloneBinding('internal');
+    expect(contextState(h).standaloneBindingError).toContain('Retry');
+    await h.controller.createStandaloneBinding('internal');
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toBe(posts[0].body);
+    expect(posts[1].headers['Idempotency-Key']).toBe(posts[0].headers['Idempotency-Key']);
+    expect(JSON.parse(posts[0].body)).toMatchObject({
+      snapshot_id: snapshot.row.snapshot_id,
+      expected_content_digest: snapshot.row.content_digest,
+      requested_template_identity: pack,
+      audience: 'internal',
+    });
+    expect(contextState(h).standaloneBindingReceipt.binding_id).toBe(bindingReceipt.binding_id);
+    await h.controller.openApprovedAnalysis(approvedRow(h, 1));
+    expect(contextState(h).standaloneBindingReceipt).toBeNull();
+  });
+
   it('ignores a standalone Pack catalog response after opening another approved analysis', async () => {
     const h = harness();
     const snapshot = bindingSnapshotFixture();
