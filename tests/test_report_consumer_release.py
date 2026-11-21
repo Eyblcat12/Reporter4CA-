@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -155,16 +156,18 @@ assert loaded.require_current().release_sha256==sys.argv[3]
             def __exit__(self, *args):
                 pass
 
-        real_safe = release._safe
+        real_lstat = Path.lstat
 
         def checked(path):
             if path.name == "foreign-source":
-                raise release.ConsumerReleaseError("CONSUMER_RELEASE_UNSAFE_SOURCE")
-            return real_safe(path)
+                from types import SimpleNamespace
+
+                return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=1024)
+            return real_lstat(path)
 
         with (
             patch.object(release.os, "scandir", return_value=Entries()),
-            patch.object(release, "_safe", side_effect=checked),
+            patch.object(Path, "lstat", checked),
         ):
             with self.assertRaisesRegex(release.ConsumerReleaseError, "UNSAFE_SOURCE"):
                 release.build_consumer_release()
@@ -289,6 +292,27 @@ class ConsumerSourcePathSafetyTests(unittest.TestCase):
                 # Remove the link itself; never recursively delete through it.
                 os.rmdir(link)
             self.assertTrue(source.is_file())
+
+    def test_open_refuses_different_file_identity_even_with_identical_bytes(self):
+        parent = (ROOT / ".verification").resolve()
+        with tempfile.TemporaryDirectory(prefix="consumer-open-", dir=parent) as directory:
+            root = Path(directory).resolve()
+            source = root / "main.py"
+            replacement = root / "replacement.py"
+            for path in (source, replacement):
+                path.write_bytes(b"identical text")
+            original_open = Path.open
+
+            def redirected(path, *args, **kwargs):
+                self.assertEqual(path, source)
+                return original_open(replacement, *args, **kwargs)
+
+            with (
+                patch.object(release, "_ROOT", root),
+                patch.object(Path, "open", redirected),
+                self.assertRaisesRegex(release.ConsumerReleaseError, "UNSAFE_SOURCE"),
+            ):
+                release._sources(("main.py",))
 
     def test_real_file_change_and_additional_source_are_detected(self):
         parent = (ROOT / ".verification").resolve()

@@ -75,20 +75,24 @@ def _path(name):
     return _ROOT.joinpath(*name.split("/"))
 
 
+def _reject_redirect(status):
+    if stat.S_ISLNK(status.st_mode) or getattr(status, "st_file_attributes", 0) & getattr(
+        stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024
+    ):
+        _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
+
+
 def _safe(path):
     if not path.is_relative_to(_ROOT):
         _deny()
     # Service installation paths may not delegate source identity to links.
+    leaf = path.lstat()
+    _reject_redirect(leaf)
     component = path
-    while True:
-        status = component.lstat()
-        if stat.S_ISLNK(status.st_mode) or getattr(status, "st_file_attributes", 0) & getattr(
-            stat, "FILE_ATTRIBUTE_REPARSE_POINT", 1024
-        ):
-            _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
-        if component == _ROOT:
-            break
+    while component != _ROOT:
         component = component.parent
+        _reject_redirect(component.lstat())
+    return leaf
 
 
 def _source_names():
@@ -107,9 +111,11 @@ def _source_names():
                 if entries_seen > 100000:
                     _deny()
                 path = Path(entry.path)
-                # Check each directory/link before following any children.
-                _safe(path)
-                if entry.is_dir(follow_symlinks=False):
+                # Every entry gets a fresh no-follow check. Ancestors are
+                # checked on directory entry and again before any source read.
+                status = path.lstat()
+                _reject_redirect(status)
+                if stat.S_ISDIR(status.st_mode):
                     pending.append(path)
                 elif path.suffix == ".py":
                     if len(names) >= MAX_FILES:
@@ -158,11 +164,16 @@ def _sources(names):
     result = {}
     for name in names:
         path = _path(name)
-        _safe(path)
-        status = path.stat()
+        status = _safe(path)
         if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SOURCE_BYTES:
             _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
         with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or (opened.st_dev, opened.st_ino) != (status.st_dev, status.st_ino)
+            ):
+                _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
             data = stream.read(MAX_SOURCE_BYTES + 1)
         total += len(data)
         if len(data) > MAX_SOURCE_BYTES or total > MAX_TOTAL_SOURCE_BYTES:
