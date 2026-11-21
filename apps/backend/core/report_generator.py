@@ -1982,6 +1982,7 @@ def _plan_standard_report(
     capture_integrated: bool = False,
     asset_ids_by_kind: Any | None = None,
     check_cancelled: Any | None = None,
+    show_empty_ioc_table: bool = True,
 ) -> tuple[PresentationOperation, ...]:
     """Shared standard dynamic body, excluding retained template/owned stories."""
     presentation = ReportPresentation(check_cancelled=check_cancelled)
@@ -2003,7 +2004,13 @@ def _plan_standard_report(
         **scope,
     )
     _emit_remediation_section(presentation, data, **scope)
-    _emit_ioc_section(presentation, data, capture_integrated=capture_integrated, **scope)
+    _emit_ioc_section(
+        presentation,
+        data,
+        capture_integrated=capture_integrated,
+        show_empty_table=show_empty_ioc_table,
+        **scope,
+    )
     _emit_recommendations_section(presentation, **scope)
     return presentation.finish()
 
@@ -2354,6 +2361,7 @@ def _emit_ioc_section(
     include_servers: bool = True,
     include_clients: bool = True,
     capture_integrated: bool = False,
+    show_empty_table: bool = True,
 ) -> None:
     from core.threat_intelligence import collect_iocs
 
@@ -2368,15 +2376,16 @@ def _emit_ioc_section(
         for index, item in enumerate(collect_iocs(data.get("metadata") or {}, assets), start=1)
     ]
     presentation.heading("Indicators of compromise (IoCs)", level=1)
-    presentation.table(
-        TableSpec(
-            headers=("STT", "Thông tin", "Chi tiết"),
-            rows=tuple(tuple(row) for row in (rows or [["1", "", ""]])),
-            prototype_key="ioc",
-            column_widths_mm=(14, 38, 108),
-            left_align_columns=frozenset({1, 2}),
+    if rows or show_empty_table:
+        presentation.table(
+            TableSpec(
+                headers=("STT", "Thông tin", "Chi tiết"),
+                rows=tuple(tuple(row) for row in (rows or [["1", "", ""]])),
+                prototype_key="ioc",
+                column_widths_mm=(14, 38, 108),
+                left_align_columns=frozenset({1, 2}),
+            )
         )
-    )
     if capture_integrated:
         presentation.capture(SymbolicAnchor("ioc_end"))
 
