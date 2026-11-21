@@ -319,6 +319,9 @@ def prepare(body):
     from core.malware_analysis.reporting.service_render_profile import select_service_render_profile
 
     select_service_render_profile()
+    from core.malware_analysis.reporting.integrated_render_request_v2 import (
+        OWNED_LAYOUT_NO_EMPTY_IOC_TABLE_V2,
+    )
     from core.malware_analysis.reporting.integrated_source_catalog_v2 import SOURCE_CATALOG
     from core.report_consumer_release import build_consumer_release, load_consumer_release
     from core.report_installed_template_facts import (
@@ -363,6 +366,9 @@ def prepare(body):
         "installed_facts": {"file": "installed-facts.json", "sha256": digest(facts_raw)},
         "consumer_release": {"file": "consumer-release.json", "sha256": digest(consumer_raw)},
     }
+    if payload_version == "report-paired-service-payload-v2":
+        manifest["contract_version"] = "report-owner-worker-resources-v2"
+        manifest["owned_layout_profile"] = OWNED_LAYOUT_NO_EMPTY_IOC_TABLE_V2
     data["worker-resources.json"] = canonical(manifest)
     runtime(expected, backend)
     for module in tuple(sys.modules.values()):
