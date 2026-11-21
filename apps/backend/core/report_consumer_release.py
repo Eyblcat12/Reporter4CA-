@@ -16,9 +16,11 @@ import re
 import stat
 import sys
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from importlib.metadata import distributions
 from pathlib import Path
+from threading import Lock
 
 SCHEMA = "report-consumer-release-v1"
 MAX_MANIFEST_BYTES = 2 * 1024 * 1024
@@ -27,6 +29,8 @@ MAX_TOTAL_SOURCE_BYTES = 32 * 1024 * 1024
 MAX_FILES = 4096
 _ROOT = Path(__file__).resolve().parents[1]
 _PACKAGES = ("api", "core", "plugins")
+_SOURCE_READERS = 4
+_SOURCE_POOL = ThreadPoolExecutor(max_workers=_SOURCE_READERS, thread_name_prefix="consumer-source")
 
 
 class ConsumerReleaseError(ValueError):
@@ -161,25 +165,45 @@ def _runtime():
 
 def _sources(names):
     total = 0
-    result = {}
-    for name in names:
-        path = _path(name)
-        status = _safe(path)
-        if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SOURCE_BYTES:
-            _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
-        with path.open("rb") as stream:
-            opened = os.fstat(stream.fileno())
-            if (
-                not stat.S_ISREG(opened.st_mode)
-                or (opened.st_dev, opened.st_ino) != (status.st_dev, status.st_ino)
-            ):
+    budget_lock = Lock()
+
+    def read_batch(batch):
+        nonlocal total
+        result = {}
+        for name in batch:
+            path = _path(name)
+            status = _safe(path)
+            if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_SOURCE_BYTES:
                 _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
-            data = stream.read(MAX_SOURCE_BYTES + 1)
-        total += len(data)
-        if len(data) > MAX_SOURCE_BYTES or total > MAX_TOTAL_SOURCE_BYTES:
-            _deny()
-        result[name] = {"sha256": _sha(data), "size_bytes": len(data)}
-    return result
+            with budget_lock:
+                total += status.st_size
+                if total > MAX_TOTAL_SOURCE_BYTES:
+                    _deny()
+            with path.open("rb") as stream:
+                opened = os.fstat(stream.fileno())
+                if (
+                    not stat.S_ISREG(opened.st_mode)
+                    or opened.st_size != status.st_size
+                    or (opened.st_dev, opened.st_ino) != (status.st_dev, status.st_ino)
+                ):
+                    _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
+                data = stream.read(status.st_size + 1)
+                if len(data) != status.st_size:
+                    _deny("CONSUMER_RELEASE_UNSAFE_SOURCE")
+            result[name] = {"sha256": _sha(data), "size_bytes": len(data)}
+        return result
+
+    if len(names) < 32:
+        return read_batch(names)
+
+    # Use one process-wide pool. Each validation has its own aggregate byte
+    # budget and waits for its tasks even when one batch refuses a source.
+    futures = [
+        _SOURCE_POOL.submit(read_batch, names[index::_SOURCE_READERS])
+        for index in range(_SOURCE_READERS)
+    ]
+    wait(futures)
+    return {name: row for future in futures for name, row in future.result().items()}
 
 
 def _validate(data, digest):

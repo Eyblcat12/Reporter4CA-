@@ -314,6 +314,28 @@ class ConsumerSourcePathSafetyTests(unittest.TestCase):
             ):
                 release._sources(("main.py",))
 
+    def test_parallel_reads_obey_the_aggregate_byte_limit(self):
+        parent = (ROOT / ".verification").resolve()
+        parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="consumer-budget-", dir=parent) as directory:
+            root = Path(directory).resolve()
+            (root / "core").mkdir()
+            names = [f"core/item_{index}.py" for index in range(40)]
+            for name in names:
+                (root / name).write_bytes(b"x")
+            with patch.object(release, "_ROOT", root):
+                with (
+                    patch.object(release, "MAX_TOTAL_SOURCE_BYTES", 39),
+                    self.assertRaises(release.ConsumerReleaseError),
+                ):
+                    release._sources(names)
+                with patch.object(release, "MAX_TOTAL_SOURCE_BYTES", 40):
+                    actual = release._sources(names)
+            self.assertEqual(
+                actual,
+                {name: {"sha256": sha256(b"x").hexdigest(), "size_bytes": 1} for name in names},
+            )
+
     def test_real_file_change_and_additional_source_are_detected(self):
         parent = (ROOT / ".verification").resolve()
         parent.mkdir(exist_ok=True)
