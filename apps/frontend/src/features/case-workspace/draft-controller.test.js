@@ -1494,6 +1494,8 @@ describe('report binding workspace', () => {
   it('reuses the exact standalone binding command and withholds a mismatched preview', async () => {
     let denyPreview = true;
     const ackPosts = [];
+    const exportPosts = [];
+    let statusReads = 0;
     const previewDigest = createHash('sha256').update(new Uint8Array(512).fill(4)).digest('hex');
     const h = harness();
     const snapshot = bindingSnapshotFixture();
@@ -1563,6 +1565,35 @@ describe('report binding workspace', () => {
           result.headers.set('cache-control', 'no-store');
           return result;
         }
+        if (path === base + '/native-artifacts/' + id(180) + '/export-requests') {
+          exportPosts.push(init);
+          if (exportPosts.length === 1) return Promise.reject(new Error('Lost export response'));
+          const result = response(
+            {
+              export_id: id(182),
+              acknowledgement_id: id(181),
+              artifact_id: id(180),
+              artifact_sha256: previewDigest,
+              approval_id: id(183),
+            },
+            202,
+          );
+          result.headers.set('cache-control', 'no-store');
+          result.headers.set('x-request-id', init.headers['X-Request-ID']);
+          return result;
+        }
+        if (path === base + '/native-exports/' + id(182) + '/metadata') {
+          statusReads++;
+          const result = response({
+            export_id: id(182),
+            artifact_id: id(180),
+            artifact_sha256: statusReads === 1 ? '0'.repeat(64) : previewDigest,
+            status: 'completed',
+            completed_at: '2026-10-20T00:01:00.000000Z',
+          });
+          result.headers.set('cache-control', 'no-store');
+          return result;
+        }
         if (path === base + '/standalone-artifacts') {
           const sha = previewDigest;
           const result = response({
@@ -1627,6 +1658,8 @@ describe('report binding workspace', () => {
     denyPreview = false;
     await h.controller.loadStandalonePreview();
     expect(contextState(h).standalonePreview.value.bytes).toEqual(new Uint8Array(512).fill(4));
+    await h.controller.requestStandaloneExport('Incident report');
+    expect(exportPosts).toHaveLength(0);
     await h.controller.acknowledgeStandalonePreview(false);
     expect(ackPosts).toHaveLength(0);
     await h.controller.acknowledgeStandalonePreview(true);
@@ -1636,10 +1669,33 @@ describe('report binding workspace', () => {
     expect(ackPosts[1].body).toBe(ackPosts[0].body);
     expect(ackPosts[1].headers['Idempotency-Key']).toBe(ackPosts[0].headers['Idempotency-Key']);
     expect(contextState(h).standaloneAck.value.acknowledgement_id).toBe(id(181));
+    await h.controller.requestStandaloneExport('Incident report');
+    expect(contextState(h).standaloneExport.status).toBe('error');
+    await h.controller.requestStandaloneExport('Incident report');
+    expect(exportPosts).toHaveLength(2);
+    expect(exportPosts[1].body).toBe(exportPosts[0].body);
+    expect(exportPosts[1].headers['Idempotency-Key']).toBe(
+      exportPosts[0].headers['Idempotency-Key'],
+    );
+    expect(JSON.parse(exportPosts[1].body)).toMatchObject({
+      acknowledgement_id: id(181),
+      artifact_id: id(180),
+      artifact_revision: 2,
+      artifact_sha256: previewDigest,
+      audience: 'internal',
+      purpose: 'Incident report',
+    });
+    expect(contextState(h).standaloneExport.value.receipt.export_id).toBe(id(182));
+    await h.controller.refreshStandaloneExport();
+    expect(contextState(h).standaloneExport.status).toBe('error');
+    expect(contextState(h).standaloneExport.value.detail).toBeNull();
+    await h.controller.refreshStandaloneExport();
+    expect(contextState(h).standaloneExport.value.detail.status).toBe('completed');
     await h.controller.openApprovedAnalysis(approvedRow(h, 1));
     expect(contextState(h).standaloneBindingReceipt).toBeNull();
     expect(contextState(h).standaloneArtifact.value).toBeNull();
     expect(contextState(h).standalonePreview.value).toBeNull();
+    expect(contextState(h).standaloneExport.value).toBeNull();
   });
 
   it('ignores a standalone Pack catalog response after opening another approved analysis', async () => {

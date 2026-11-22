@@ -171,6 +171,66 @@ function BindingForm({
 
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
+function StandaloneExport({ controller, state }) {
+  const [purpose, setPurpose] = React.useState('');
+  const result = state.standaloneExport;
+  const receipt = result?.value?.receipt;
+  const detail = result?.value?.detail;
+  const pending = result?.status === 'loading';
+  const canSubmit =
+    !!purpose.trim() &&
+    purpose.normalize('NFC') === purpose &&
+    !pending &&
+    !state.sending &&
+    state.selected?.state !== 'archived';
+  const status = detail?.status ?? 'queued';
+
+  if (receipt) {
+    return (
+      <>
+        <p role="status">
+          {pending
+            ? 'Checking export status…'
+            : status === 'completed'
+              ? 'Standalone export completed.'
+              : status === 'expired'
+                ? 'Standalone export expired.'
+                : 'Standalone export queued.'}
+        </p>
+        <button
+          type="button"
+          disabled={pending || state.sending}
+          onClick={() => controller.refreshStandaloneExport()}
+        >
+          Check export status
+        </button>
+        {result.error && <p role="alert">{result.error}</p>}
+      </>
+    );
+  }
+  return (
+    <>
+      <label>
+        Standalone export purpose
+        <textarea
+          value={purpose}
+          maxLength={8000}
+          onChange={(event) => setPurpose(event.target.value)}
+        />
+      </label>
+      <button
+        type="button"
+        disabled={!canSubmit}
+        onClick={() => controller.requestStandaloneExport(purpose)}
+      >
+        Request standalone export
+      </button>
+      {pending && <p role="status">Submitting standalone export…</p>}
+      {result?.error && <p role="alert">{result.error}</p>}
+    </>
+  );
+}
+
 function StandalonePreview({ controller, state }) {
   const artifact = state.standaloneArtifact.value;
   const preview = state.standalonePreview;
@@ -232,7 +292,14 @@ function StandalonePreview({ controller, state }) {
       {ack?.status === 'error' && <p role="alert">{ack.error}</p>}
       {ack?.status === 'loading' && <p role="status">Recording acknowledgement…</p>}
       {ack?.status === 'ready' && (
-        <p role="status">Standalone candidate inspection acknowledged.</p>
+        <>
+          <p role="status">Standalone candidate inspection acknowledged.</p>
+          <StandaloneExport
+            key={ack.value.acknowledgement_id}
+            controller={controller}
+            state={state}
+          />
+        </>
       )}
     </>
   );

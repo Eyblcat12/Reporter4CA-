@@ -52,6 +52,9 @@ import {
   parseStandaloneBindingReceipt,
   parseStandaloneArtifactReceipt,
   parseStandaloneAck,
+  parseStandaloneExportReceipt,
+  parseStandaloneExportStatus,
+  prepareStandaloneExport,
   prepareStandaloneAck,
   prepareStandaloneBinding,
   parseReportBindingPage,
@@ -213,6 +216,7 @@ export function createWorkspaceController({
     standaloneArtifact: emptyApprovedAnalysisDetail(),
     standalonePreview: emptyApprovedAnalysisDetail(),
     standaloneAck: emptyApprovedAnalysisDetail(),
+    standaloneExport: emptyApprovedAnalysisDetail(),
     reportBindingAssociations: [],
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
@@ -359,6 +363,8 @@ export function createWorkspaceController({
       next.standalonePreview = emptyApprovedAnalysisDetail();
     if (next.standalonePreview !== state.standalonePreview)
       next.standaloneAck = emptyApprovedAnalysisDetail();
+    if (next.standaloneAck !== state.standaloneAck)
+      next.standaloneExport = emptyApprovedAnalysisDetail();
     if (
       next.auth !== state.auth ||
       next.selected !== state.selected ||
@@ -2977,7 +2983,7 @@ export function createWorkspaceController({
         },
         responseParser: parseStandaloneBindingReceipt,
       });
-      if (current()) emit({ standaloneBindingReceipt: receipt });
+      if (current()) emit({ standaloneBindingReceipt: { ...receipt, audience } });
     } catch (error) {
       if (!current()) return;
       if (error.status === 401) return expired();
@@ -3192,6 +3198,124 @@ export function createWorkspaceController({
     } finally {
       locked = false;
       if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
+  async function requestStandaloneExport(purpose) {
+    if (locked || checkExpiry() || !manualSessionCurrent() || !reportBindingLaneClear()) return;
+    const target = reportContextTarget();
+    const ack = state.standaloneAck.value;
+    const artifact = state.standaloneArtifact.value;
+    const binding = state.standaloneBindingReceipt;
+    if (
+      !target ||
+      !ack ||
+      !artifact ||
+      !binding ||
+      state.standaloneExport.value ||
+      state.selected.state === 'archived' ||
+      !reportBindingOtherLanesReady()
+    )
+      return;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    const current = () =>
+      reportContextCurrent(target, epoch, caseEpoch) && state.standaloneAck.value === ack;
+    const csrf = verifiedSessionCsrf;
+    locked = true;
+    emit({ sending: true, standaloneExport: { status: 'loading', value: null, error: '' } });
+    try {
+      const { body, key } = await prepareStandaloneExport(
+        target,
+        binding,
+        artifact,
+        ack,
+        purpose,
+        hashBytes,
+      );
+      if (!current()) return;
+      const requestId = randomUUID();
+      const receipt = await api(
+        `/cases/${target.scope.case_id}/native-artifacts/${artifact.artifact_id}/export-requests`,
+        {
+          method: 'POST',
+          status: 202,
+          body,
+          limit: 8192,
+          requestTimeoutMs: 60000,
+          headers: {
+            'Content-Type': 'application/json',
+            'If-Match': artifact.etag,
+            'X-CSRF-Token': csrf,
+            'X-Request-ID': requestId,
+            'Idempotency-Key': key,
+          },
+          responseParser: (raw, _, headers) =>
+            parseStandaloneExportReceipt(raw, ack, requestId, headers),
+        },
+      );
+      if (current()) {
+        emit({
+          standaloneExport: { status: 'ready', value: { receipt, detail: null }, error: '' },
+        });
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        standaloneExport: {
+          status: 'error',
+          value: null,
+          error:
+            error.status === 409
+              ? 'Export was refused. Check Pack release approval and the approved case purpose.'
+              : 'Export could not be confirmed. Check the case purpose and retry with the same DOCX.',
+        },
+      });
+    } finally {
+      locked = false;
+      if (epoch === generation && state.sending) emit({ sending: false });
+    }
+  }
+
+  async function refreshStandaloneExport() {
+    const previous = state.standaloneExport;
+    const target = reportContextTarget();
+    if (
+      !target ||
+      !previous.value ||
+      previous.status === 'loading' ||
+      checkExpiry() ||
+      !manualSessionCurrent()
+    )
+      return;
+    const { receipt } = previous.value;
+    const epoch = generation;
+    const caseEpoch = caseGeneration;
+    emit({ standaloneExport: { ...previous, status: 'loading', error: '' } });
+    const pending = state.standaloneExport;
+    const current = () =>
+      reportContextCurrent(target, epoch, caseEpoch) && state.standaloneExport === pending;
+    try {
+      const detail = await api(
+        `/cases/${target.scope.case_id}/native-exports/${receipt.export_id}/metadata`,
+        {
+          limit: 8192,
+          responseParser: (raw, _, headers) => parseStandaloneExportStatus(raw, receipt, headers),
+        },
+      );
+      if (current())
+        emit({ standaloneExport: { status: 'ready', value: { receipt, detail }, error: '' } });
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) return expired();
+      emit({
+        standaloneExport: {
+          status: 'error',
+          value: previous.value,
+          error: 'Status could not be verified. Check the status again.',
+        },
+      });
     }
   }
 
@@ -5371,6 +5495,8 @@ export function createWorkspaceController({
     createStandaloneArtifact,
     loadStandalonePreview,
     acknowledgeStandalonePreview,
+    requestStandaloneExport,
+    refreshStandaloneExport,
     addReportBindingAssociation,
     removeReportBindingAssociation,
     createReportBinding(input) {

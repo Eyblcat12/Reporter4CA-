@@ -87,6 +87,8 @@ function setup(extra = {}) {
     [
       'refreshReportTemplates',
       'refreshStandalonePacks',
+      'requestStandaloneExport',
+      'refreshStandaloneExport',
       'openReportContextRecovery',
       'addReportBindingAssociation',
       'removeReportBindingAssociation',
@@ -114,6 +116,51 @@ it('loads a standalone catalog independently and reports the empty case', () => 
     />,
   );
   expect(screen.getByText('No standalone Pack is configured for this case.')).toBeTruthy();
+});
+
+it('shows standalone export controls after acknowledgement and announces completion', () => {
+  const artifact = { artifact_id: 'artifact', artifact_size_bytes: 15 };
+  const { state, controller, rerender } = setup({
+    standalonePacks: { status: 'ready', value: { items: [{ pack_id: 'sample' }] } },
+    standaloneArtifact: { status: 'ready', value: artifact },
+    standaloneAck: { status: 'idle', value: null },
+    standaloneBindingReceipt: { binding_id: 'binding' },
+  });
+  expect(screen.queryByRole('button', { name: 'Request standalone export' })).toBeNull();
+  const acknowledged = {
+    ...state,
+    standaloneAck: { status: 'ready', value: { acknowledgement_id: 'ack' } },
+  };
+  rerender(<ReportBindingPanel state={acknowledged} controller={controller} />);
+  const request = screen.getByRole('button', { name: 'Request standalone export' });
+  expect(request.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText('Standalone export purpose'), {
+    target: { value: 'Incident report' },
+  });
+  fireEvent.click(request);
+  expect(controller.requestStandaloneExport).toHaveBeenCalledWith('Incident report');
+  const receipt = { export_id: 'export' };
+  const queued = {
+    ...acknowledged,
+    standaloneExport: { status: 'ready', value: { receipt, detail: null } },
+  };
+  rerender(<ReportBindingPanel state={queued} controller={controller} />);
+  expect(screen.getByText('Standalone export queued.')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Check export status' }));
+  expect(controller.refreshStandaloneExport).toHaveBeenCalledOnce();
+  rerender(
+    <ReportBindingPanel
+      state={{
+        ...queued,
+        standaloneExport: {
+          status: 'ready',
+          value: { receipt, detail: { status: 'completed' } },
+        },
+      }}
+      controller={controller}
+    />,
+  );
+  expect(screen.getByText('Standalone export completed.').getAttribute('role')).toBe('status');
 });
 
 function choose() {

@@ -313,6 +313,76 @@ export function parseStandaloneAck(raw, scope, command, artifact, headers) {
   return c.display(value);
 }
 
+export async function prepareStandaloneExport(
+  target,
+  binding,
+  artifact,
+  acknowledgement,
+  purpose,
+  hashBytes = c.sha256,
+) {
+  sameScope(acknowledgement.scope, target.scope);
+  need(
+    acknowledgement.artifact_id === artifact.artifact_id &&
+      acknowledgement.artifact_sha256 === artifact.artifact_sha256 &&
+      acknowledgement.artifact_revision === artifact.revision_decimal &&
+      acknowledgement.binding_id === binding.binding_id &&
+      ['internal', 'customer'].includes(binding.audience) &&
+      typeof purpose === 'string' &&
+      purpose.trim() &&
+      purpose.normalize('NFC') === purpose &&
+      [...purpose].length <= 8000,
+  );
+  const command = {
+    statement: 'export-exact-acknowledged-native-v2',
+    scope: Object.fromEntries(scopeKeys.map((key) => [key, target.scope[key]])),
+    acknowledgement_id: acknowledgement.acknowledgement_id,
+    artifact_id: artifact.artifact_id,
+    artifact_revision: c.numericToken(artifact.revision_decimal, true),
+    artifact_sha256: artifact.artifact_sha256,
+    audience: binding.audience,
+    language: target.snapshot.content.language,
+    purpose,
+  };
+  const body = c.canonical(command);
+  const key = await hashBytes(new TextEncoder().encode(body));
+  need(c.digest(key));
+  return { body, key };
+}
+
+export function parseStandaloneExportReceipt(raw, ack, requestId, headers) {
+  const value = c.raw(raw);
+  c.shape(value, [
+    'export_id',
+    'acknowledgement_id',
+    'artifact_id',
+    'artifact_sha256',
+    'approval_id',
+  ]);
+  need(
+    uuid(value.export_id) &&
+      uuid(value.approval_id) &&
+      value.acknowledgement_id === ack.acknowledgement_id &&
+      value.artifact_id === ack.artifact_id &&
+      value.artifact_sha256 === ack.artifact_sha256 &&
+      headers?.get('cache-control') === 'no-store' &&
+      headers.get('x-request-id') === requestId,
+  );
+  return c.display(value);
+}
+
+export function parseStandaloneExportStatus(raw, receipt, headers) {
+  const value = c.raw(raw);
+  c.shape(value, ['export_id', 'artifact_id', 'artifact_sha256', 'status', 'completed_at']);
+  need(
+    ['export_id', 'artifact_id', 'artifact_sha256'].every((key) => value[key] === receipt[key]) &&
+      ['queued', 'completed', 'expired'].includes(value.status) &&
+      (value.status === 'completed' ? c.utc(value.completed_at) : value.completed_at === null) &&
+      headers?.get('cache-control') === 'no-store',
+  );
+  return c.display(value);
+}
+
 export function parseReportBindingPage(value, scope) {
   c.shape(value, ['contract_version', 'scope', 'items', 'next_after']);
   sameScope(value.scope, scope);

@@ -388,8 +388,10 @@ export function makeAPI(fetcher, cookie) {
       /^\/cases\/([^/]+)\/integrated-exact-artifacts\/([^/]+)\/(preview-acknowledgements|export-requests)$/.exec(
         path,
       );
-    const nativeAckPath =
-      /^\/cases\/([^/]+)\/native-artifacts\/([^/]+)\/preview-acknowledgements$/.exec(path);
+    const nativeMutationPath =
+      /^\/cases\/([^/]+)\/native-artifacts\/([^/]+)\/(preview-acknowledgements|export-requests)$/.exec(
+        path,
+      );
     requireThat(
       requestTimeoutMs === 20000 ||
         (requestTimeoutMs === 60000 &&
@@ -400,10 +402,10 @@ export function makeAPI(fetcher, cookie) {
             uuid(candidateMutationPath[1]) &&
             uuid(candidateMutationPath[2]) &&
             status === (candidateMutationPath[3] === 'export-requests' ? 202 : 200)) ||
-            (status === 200 &&
-              nativeAckPath !== null &&
-              uuid(nativeAckPath[1]) &&
-              uuid(nativeAckPath[2])))) ||
+            (nativeMutationPath !== null &&
+              uuid(nativeMutationPath[1]) &&
+              uuid(nativeMutationPath[2]) &&
+              status === (nativeMutationPath[3] === 'export-requests' ? 202 : 200)))) ||
         (Number.isSafeInteger(requestTimeoutMs) &&
           requestTimeoutMs > 0 &&
           requestTimeoutMs <= 60000 &&
