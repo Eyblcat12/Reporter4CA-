@@ -53,6 +53,9 @@ import {
   parseStandaloneArtifactReceipt,
   parseStandaloneAck,
   parseStandaloneExportHistory,
+  parseStandaloneExportChunk,
+  assembleStandaloneExportChunks,
+  standaloneExportDownloadRequest,
   parseStandaloneExportReceipt,
   parseStandaloneExportStatus,
   prepareStandaloneExport,
@@ -219,6 +222,7 @@ export function createWorkspaceController({
     standaloneAck: emptyApprovedAnalysisDetail(),
     standaloneExport: emptyApprovedAnalysisDetail(),
     standaloneExportHistory: emptyApprovedAnalysisDetail(),
+    standaloneExportDownload: emptyApprovedAnalysisDetail(),
     reportBindingAssociations: [],
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
@@ -288,6 +292,7 @@ export function createWorkspaceController({
       reportExports: 0,
       reportExportDetail: 0,
       reportExportDownload: 0,
+      standaloneExportDownload: 0,
     },
     caseGeneration = 0,
     locked = false,
@@ -406,6 +411,8 @@ export function createWorkspaceController({
       serial.reportExportDownload++;
       next.reportExports = emptyReportExports();
       next.standaloneExportHistory = emptyApprovedAnalysisDetail();
+      serial.standaloneExportDownload++;
+      next.standaloneExportDownload = emptyApprovedAnalysisDetail();
       next.reportExportDetail = emptyApprovedAnalysisDetail();
       next.reportExportDownload = emptyApprovedAnalysisDetail();
       next.reportExportReceipt = null;
@@ -3240,6 +3247,95 @@ export function createWorkspaceController({
     }
   }
 
+  async function loadStandaloneExportDownload(exportId) {
+    const target = exportReadScope();
+    const history = state.standaloneExportHistory;
+    const item = history.value?.items?.find((value) => value.export_id === exportId);
+    if (!target || history.status !== 'ready' || item?.status !== 'completed') return;
+    const current = exportReadFence(),
+      sequence = ++serial.standaloneExportDownload;
+    const active = () =>
+      sequence === serial.standaloneExportDownload &&
+      current() &&
+      state.standaloneExportHistory.value === history.value;
+    emit({
+      standaloneExportDownload: {
+        ...emptyApprovedAnalysisDetail(),
+        status: 'loading',
+        value: { export_id: item.export_id },
+      },
+    });
+    const chunks = [],
+      deadline = now() + 120000;
+    const readRange = async (offset) => {
+      // Each attempt is a fresh request re-authorized by the server. Retry a
+      // range once only for a lost response or a transient owner failure.
+      for (let attempt = 0; ; attempt++) {
+        const request = standaloneExportDownloadRequest(target, item, offset);
+        try {
+          return await api(request.path, {
+            limit: request.max_bytes,
+            status: 206,
+            headers: { Range: request.range, 'If-Match': request.if_match },
+            binaryParser: (data, headers, code) =>
+              parseStandaloneExportChunk(data, headers, item, offset, code),
+          });
+        } catch (error) {
+          const transient = error.status === undefined || error.status === 503;
+          if (attempt > 0 || !transient || !active() || now() >= deadline) throw error;
+        }
+      }
+    };
+    try {
+      let offset = 0,
+        total = null;
+      do {
+        if (!active()) return;
+        if (now() >= deadline) throw new Error('Export download expired.');
+        const chunk = await readRange(offset);
+        if (!active()) return;
+        if (total !== null && chunk.total !== total) throw new Error('Export size changed.');
+        total = chunk.total;
+        offset = chunk.end + 1;
+        chunks.push(chunk);
+        if (chunks.length > 400 || now() >= deadline)
+          throw new Error('Export download limit exceeded.');
+      } while (offset < total);
+      const bytes = await assembleStandaloneExportChunks(chunks, item, hashBytes);
+      if (!active()) return;
+      if (now() >= deadline) throw new Error('Export download expired.');
+      emit({
+        standaloneExportDownload: {
+          status: 'ready',
+          error: '',
+          value: {
+            bytes,
+            export_id: item.export_id,
+            artifact_sha256: item.artifact_sha256,
+            verified: true,
+          },
+        },
+      });
+    } catch (error) {
+      if (!active()) return;
+      if (error.status === 401) return expired();
+      emit({
+        standaloneExportDownload: {
+          status: 'error',
+          value: { export_id: item.export_id },
+          error:
+            error.status === 410
+              ? 'This export is no longer available: Pack approval, source rights, retention or hold changed.'
+              : error.status === 412
+                ? 'The stored export changed. Refresh history before retrying.'
+                : [403, 404].includes(error.status)
+                  ? 'This export is unavailable for your current access.'
+                  : 'The exported DOCX could not be downloaded and verified. Try again.',
+        },
+      });
+    }
+  }
+
   async function requestStandaloneExport(purpose) {
     if (locked || checkExpiry() || !manualSessionCurrent() || !reportBindingLaneClear()) return;
     const target = reportContextTarget();
@@ -5536,6 +5632,7 @@ export function createWorkspaceController({
     acknowledgeStandalonePreview,
     requestStandaloneExport,
     loadStandaloneExportHistory,
+    loadStandaloneExportDownload,
     refreshStandaloneExport,
     addReportBindingAssociation,
     removeReportBindingAssociation,

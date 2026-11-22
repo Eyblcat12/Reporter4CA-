@@ -1496,6 +1496,8 @@ describe('report binding workspace', () => {
     const ackPosts = [];
     const exportPosts = [];
     let statusReads = 0;
+    const downloads = [];
+    let downloadMode = 'lost-then-ok';
     const previewDigest = createHash('sha256').update(new Uint8Array(512).fill(4)).digest('hex');
     const h = harness();
     const snapshot = bindingSnapshotFixture();
@@ -1580,6 +1582,25 @@ describe('report binding workspace', () => {
           );
           result.headers.set('cache-control', 'no-store');
           result.headers.set('x-request-id', init.headers['X-Request-ID']);
+          return result;
+        }
+        if (path === base + '/native-exports/' + id(182) + '/download') {
+          downloads.push(init);
+          expect(init.headers.Range).toBe('bytes=0-65535');
+          expect(init.headers['If-Match']).toBe(`"standalone-export-v1.${previewDigest}"`);
+          if (downloadMode === 'lost-then-ok' && downloads.length === 1)
+            return Promise.reject(new Error('Lost download response'));
+          if (downloadMode === 'revoked') return response({ code: 'EXPORT_DOWNLOAD_REVOKED' }, 410);
+          const bytes = new Uint8Array(512).fill(downloadMode === 'corrupt' ? 9 : 4);
+          const result = response(null, 206, bytes);
+          result.headers.set('etag', init.headers['If-Match']);
+          result.headers.set('cache-control', 'no-store');
+          result.headers.set('content-range', 'bytes 0-511/512');
+          result.headers.set('content-length', '512');
+          result.headers.set(
+            'content-type',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          );
           return result;
         }
         if (
@@ -1723,6 +1744,30 @@ describe('report binding workspace', () => {
       export_id: id(182),
       status: 'completed',
     });
+    // A lost range response is re-read once with a fresh request.
+    await h.controller.loadStandaloneExportDownload(id(182));
+    expect(downloads).toHaveLength(2);
+    expect(contextState(h).standaloneExportDownload).toMatchObject({
+      status: 'ready',
+      value: { export_id: id(182), artifact_sha256: previewDigest, verified: true },
+    });
+    expect(contextState(h).standaloneExportDownload.value.bytes).toEqual(
+      new Uint8Array(512).fill(4),
+    );
+    // Bytes that do not match the completed SHA-256 are never released.
+    downloadMode = 'corrupt';
+    await h.controller.loadStandaloneExportDownload(id(182));
+    expect(contextState(h).standaloneExportDownload.status).toBe('error');
+    expect(contextState(h).standaloneExportDownload.value.bytes).toBeUndefined();
+    // Pack withdrawal or a retention/source change is a final refusal, not retried.
+    downloadMode = 'revoked';
+    const before = downloads.length;
+    await h.controller.loadStandaloneExportDownload(id(182));
+    expect(downloads).toHaveLength(before + 1);
+    expect(contextState(h).standaloneExportDownload.error).toContain('no longer available');
+    // Unknown or queued exports never issue a download request.
+    await h.controller.loadStandaloneExportDownload(id(199));
+    expect(downloads).toHaveLength(before + 1);
     await h.controller.loadStandaloneExportHistory(true);
     expect(contextState(h).standaloneExportHistory.value.items).toEqual([]);
   });

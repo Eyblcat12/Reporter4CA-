@@ -231,6 +231,36 @@ function StandaloneExport({ controller, state }) {
   );
 }
 
+function StandaloneExportSave({ state, item }) {
+  const [link, setLink] = React.useState(null);
+  const download = state.standaloneExportDownload;
+  const verified =
+    download?.status === 'ready' &&
+    download.value?.verified === true &&
+    download.value.export_id === item.export_id &&
+    download.value.artifact_sha256 === item.artifact_sha256 &&
+    download.value.bytes instanceof Uint8Array &&
+    download.value.bytes.length > 0 &&
+    download.value.bytes.length <= 25 * 1024 * 1024
+      ? download.value
+      : null;
+  React.useEffect(() => {
+    if (!verified || typeof URL.createObjectURL !== 'function') return;
+    const url = URL.createObjectURL(new Blob([verified.bytes], { type: DOCX_MIME }));
+    setLink({ url, verified });
+    return () => {
+      URL.revokeObjectURL(url);
+      setLink(null);
+    };
+  }, [verified]);
+  if (!link || link.verified !== verified) return null;
+  return (
+    <a href={link.url} download={`standalone-export-${item.export_id}.docx`}>
+      Save verified DOCX
+    </a>
+  );
+}
+
 function StandaloneExportHistory({ controller, state }) {
   const history = state.standaloneExportHistory;
   if (!history || !state.selected) return null;
@@ -262,6 +292,29 @@ function StandaloneExportHistory({ controller, state }) {
                 : item.status === 'expired'
                   ? 'Expired'
                   : 'Queued'}
+              {item.status === 'completed' && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    disabled={
+                      busy || state.sending || state.standaloneExportDownload?.status === 'loading'
+                    }
+                    onClick={() => controller.loadStandaloneExportDownload(item.export_id)}
+                  >
+                    Download DOCX
+                  </button>{' '}
+                  {state.standaloneExportDownload?.value?.export_id === item.export_id &&
+                    state.standaloneExportDownload.status === 'loading' && (
+                      <span role="status">Downloading and verifying…</span>
+                    )}
+                  {state.standaloneExportDownload?.value?.export_id === item.export_id &&
+                    state.standaloneExportDownload.status === 'error' && (
+                      <span role="alert">{state.standaloneExportDownload.error}</span>
+                    )}
+                  <StandaloneExportSave state={state} item={item} />
+                </>
+              )}
             </li>
           ))}
         </ul>

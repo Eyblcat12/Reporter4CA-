@@ -89,6 +89,7 @@ function setup(extra = {}) {
       'refreshStandalonePacks',
       'requestStandaloneExport',
       'loadStandaloneExportHistory',
+      'loadStandaloneExportDownload',
       'refreshStandaloneExport',
       'openReportContextRecovery',
       'addReportBindingAssociation',
@@ -194,6 +195,63 @@ it('loads saved standalone history before an approved analysis or DOCX is select
   );
   fireEvent.click(screen.getByRole('button', { name: 'Older exports' }));
   expect(controller.loadStandaloneExportHistory).toHaveBeenLastCalledWith(true);
+});
+
+it('offers a save link only after a completed standalone DOCX is verified', () => {
+  const row = {
+    export_id: 'export',
+    artifact_sha256: 'a'.repeat(64),
+    queued_at: '2026-10-20T00:00:00Z',
+    completed_at: '2026-10-20T00:01:00Z',
+    status: 'completed',
+    audience: 'internal',
+  };
+  const queued = { ...row, export_id: 'queued', status: 'queued', completed_at: null };
+  const history = { status: 'ready', value: { items: [row, queued], next_after: null } };
+  URL.createObjectURL = vi.fn(() => 'blob:standalone-export');
+  URL.revokeObjectURL = vi.fn();
+  const { controller, rerender, state } = setup({
+    approvedAnalysisDetail: { status: 'idle' },
+    standaloneExportHistory: history,
+    standaloneExportDownload: { status: 'idle', value: null },
+  });
+  const buttons = screen.getAllByRole('button', { name: 'Download DOCX' });
+  expect(buttons).toHaveLength(1);
+  fireEvent.click(buttons[0]);
+  expect(controller.loadStandaloneExportDownload).toHaveBeenCalledWith('export');
+  expect(screen.queryByRole('link', { name: 'Save verified DOCX' })).toBeNull();
+  const show = (download) =>
+    rerender(
+      <ReportBindingPanel
+        controller={controller}
+        state={{ ...state, standaloneExportHistory: history, standaloneExportDownload: download }}
+      />,
+    );
+  show({ status: 'error', value: { export_id: 'export' }, error: 'Export revoked.' });
+  expect(screen.getByRole('alert').textContent).toBe('Export revoked.');
+  expect(screen.queryByRole('link', { name: 'Save verified DOCX' })).toBeNull();
+  show({
+    status: 'ready',
+    value: {
+      export_id: 'export',
+      artifact_sha256: 'b'.repeat(64),
+      bytes: new Uint8Array([1]),
+      verified: true,
+    },
+  });
+  expect(screen.queryByRole('link', { name: 'Save verified DOCX' })).toBeNull();
+  show({
+    status: 'ready',
+    value: {
+      export_id: 'export',
+      artifact_sha256: row.artifact_sha256,
+      bytes: new Uint8Array([1]),
+      verified: true,
+    },
+  });
+  const link = screen.getByRole('link', { name: 'Save verified DOCX' });
+  expect(link.getAttribute('href')).toBe('blob:standalone-export');
+  expect(link.getAttribute('download')).toBe('standalone-export-export.docx');
 });
 
 function choose() {

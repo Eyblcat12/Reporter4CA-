@@ -734,3 +734,110 @@ export async function parseReportBindingReceipt(raw, pending, body, hashBytes = 
     status: r.status,
   });
 }
+
+// Standalone final DOCX download. Each range is a separate current-session
+// request; bytes are only released for saving after every range assembles
+// contiguously and the whole object matches the completed export SHA-256.
+const STANDALONE_DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const STANDALONE_MAX_SIZE = 25 * 1024 * 1024;
+const STANDALONE_MAX_CHUNK = 65536;
+const standaloneChunks = new WeakMap();
+
+function standaloneHeader(headers, name) {
+  if (headers && typeof headers.get === 'function') return headers.get(name);
+  return headers?.[name.toLowerCase()] ?? headers?.[name] ?? null;
+}
+
+function standaloneEtag(item) {
+  return `"standalone-export-v1.${item.artifact_sha256}"`;
+}
+
+function completedStandaloneExport(item) {
+  need(
+    item &&
+      uuid(item.export_id) &&
+      c.digest(item.artifact_sha256) &&
+      item.status === 'completed' &&
+      c.utc(item.completed_at),
+  );
+}
+
+export function standaloneExportDownloadRequest(scope, item, offset = 0) {
+  need(scope && uuid(scope.case_id));
+  completedStandaloneExport(item);
+  need(Number.isSafeInteger(offset) && offset >= 0 && offset < STANDALONE_MAX_SIZE);
+  const end = Math.min(offset + STANDALONE_MAX_CHUNK - 1, STANDALONE_MAX_SIZE - 1);
+  return Object.freeze({
+    path: `/cases/${scope.case_id}/native-exports/${item.export_id}/download`,
+    range: `bytes=${offset}-${end}`,
+    if_match: standaloneEtag(item),
+    max_bytes: STANDALONE_MAX_CHUNK,
+  });
+}
+
+export function parseStandaloneExportChunk(data, headers, item, requestedOffset, httpStatus = 206) {
+  completedStandaloneExport(item);
+  need(httpStatus === 206);
+  need(
+    Number.isSafeInteger(requestedOffset) &&
+      requestedOffset >= 0 &&
+      requestedOffset < STANDALONE_MAX_SIZE,
+  );
+  const cache = standaloneHeader(headers, 'cache-control');
+  need(
+    typeof cache === 'string' &&
+      cache.split(',').some((x) => x.trim().toLowerCase() === 'no-store') &&
+      standaloneHeader(headers, 'content-type')?.split(';')[0].trim().toLowerCase() ===
+        STANDALONE_DOCX &&
+      standaloneHeader(headers, 'etag') === standaloneEtag(item),
+  );
+  const match = /^bytes (0|[1-9][0-9]*)-(0|[1-9][0-9]*)\/(0|[1-9][0-9]*)$/.exec(
+    standaloneHeader(headers, 'content-range') || '',
+  );
+  need(match);
+  const [start, end, total] = match.slice(1).map(Number);
+  need(
+    [start, end, total].every(Number.isSafeInteger) &&
+      start === requestedOffset &&
+      total >= 1 &&
+      total <= STANDALONE_MAX_SIZE &&
+      start <= end &&
+      end < total &&
+      end - start + 1 <= STANDALONE_MAX_CHUNK,
+  );
+  const isBuffer = Object.prototype.toString.call(data) === '[object ArrayBuffer]';
+  const isView = ArrayBuffer.isView(data) && data.BYTES_PER_ELEMENT === 1;
+  need(isBuffer || isView);
+  const source = isBuffer
+    ? new Uint8Array(data)
+    : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  need(
+    source.byteLength === end - start + 1 &&
+      standaloneHeader(headers, 'content-length') === String(source.byteLength),
+  );
+  const chunk = Object.freeze({ start, end, total, data: source.slice() });
+  standaloneChunks.set(chunk, { item, total });
+  return chunk;
+}
+
+export async function assembleStandaloneExportChunks(values, item, hashBytes = c.sha256) {
+  completedStandaloneExport(item);
+  need(
+    Array.isArray(values) &&
+      values.length > 0 &&
+      values.length <= Math.ceil(STANDALONE_MAX_SIZE / STANDALONE_MAX_CHUNK),
+  );
+  const first = standaloneChunks.get(values[0]);
+  need(first && first.item === item);
+  const output = new Uint8Array(first.total);
+  let offset = 0;
+  for (const chunk of values) {
+    const pin = standaloneChunks.get(chunk);
+    need(pin && pin.item === item && pin.total === first.total);
+    need(chunk.start === offset && chunk.end === chunk.start + chunk.data.byteLength - 1);
+    output.set(chunk.data, offset);
+    offset = chunk.end + 1;
+  }
+  need(offset === output.byteLength && (await hashBytes(output)) === item.artifact_sha256);
+  return output;
+}
