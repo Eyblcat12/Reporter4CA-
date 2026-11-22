@@ -88,6 +88,7 @@ function setup(extra = {}) {
       'refreshReportTemplates',
       'refreshStandalonePacks',
       'requestStandaloneExport',
+      'loadStandaloneExportHistory',
       'refreshStandaloneExport',
       'openReportContextRecovery',
       'addReportBindingAssociation',
@@ -161,6 +162,38 @@ it('shows standalone export controls after acknowledgement and announces complet
     />,
   );
   expect(screen.getByText('Standalone export completed.').getAttribute('role')).toBe('status');
+});
+
+it('loads saved standalone history before an approved analysis or DOCX is selected', () => {
+  const { controller, rerender, state } = setup({
+    approvedAnalysisDetail: { status: 'idle' },
+    standaloneExportHistory: { status: 'idle', value: null },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Load standalone export history' }));
+  expect(controller.loadStandaloneExportHistory).toHaveBeenCalledOnce();
+  const row = {
+    export_id: 'export',
+    queued_at: '2026-10-20T00:00:00Z',
+    status: 'completed',
+    audience: 'internal',
+  };
+  rerender(
+    <ReportBindingPanel
+      controller={controller}
+      state={{
+        ...state,
+        standaloneExportHistory: {
+          status: 'ready',
+          value: { items: [row], next_after: row.export_id },
+        },
+      }}
+    />,
+  );
+  expect(screen.getByRole('list', { name: 'Standalone exports' }).textContent).toContain(
+    'Completed',
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Older exports' }));
+  expect(controller.loadStandaloneExportHistory).toHaveBeenLastCalledWith(true);
 });
 
 function choose() {

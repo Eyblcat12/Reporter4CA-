@@ -1582,6 +1582,28 @@ describe('report binding workspace', () => {
           result.headers.set('x-request-id', init.headers['X-Request-ID']);
           return result;
         }
+        if (
+          path === base + '/native-exports' ||
+          path === base + '/native-exports?after=' + id(182)
+        ) {
+          const item = {
+            export_id: id(182),
+            artifact_id: id(180),
+            artifact_sha256: previewDigest,
+            status: 'completed',
+            completed_at: '2026-10-20T00:01:00Z',
+            queued_at: '2026-10-20T00:00:00Z',
+            audience: 'internal',
+          };
+          const nextPage = path.includes('?');
+          const result = response({
+            scope: { workspace_id: workspace, customer_id: customer, case_id: id(10) },
+            items: nextPage ? [] : [item],
+            next_after: nextPage ? null : id(182),
+          });
+          result.headers.set('cache-control', 'no-store');
+          return result;
+        }
         if (path === base + '/native-exports/' + id(182) + '/metadata') {
           statusReads++;
           const result = response({
@@ -1696,6 +1718,13 @@ describe('report binding workspace', () => {
     expect(contextState(h).standaloneArtifact.value).toBeNull();
     expect(contextState(h).standalonePreview.value).toBeNull();
     expect(contextState(h).standaloneExport.value).toBeNull();
+    await h.controller.loadStandaloneExportHistory();
+    expect(contextState(h).standaloneExportHistory.value.items[0]).toMatchObject({
+      export_id: id(182),
+      status: 'completed',
+    });
+    await h.controller.loadStandaloneExportHistory(true);
+    expect(contextState(h).standaloneExportHistory.value.items).toEqual([]);
   });
 
   it('ignores a standalone Pack catalog response after opening another approved analysis', async () => {

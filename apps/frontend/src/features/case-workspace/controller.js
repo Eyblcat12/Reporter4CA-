@@ -52,6 +52,7 @@ import {
   parseStandaloneBindingReceipt,
   parseStandaloneArtifactReceipt,
   parseStandaloneAck,
+  parseStandaloneExportHistory,
   parseStandaloneExportReceipt,
   parseStandaloneExportStatus,
   prepareStandaloneExport,
@@ -217,6 +218,7 @@ export function createWorkspaceController({
     standalonePreview: emptyApprovedAnalysisDetail(),
     standaloneAck: emptyApprovedAnalysisDetail(),
     standaloneExport: emptyApprovedAnalysisDetail(),
+    standaloneExportHistory: emptyApprovedAnalysisDetail(),
     reportBindingAssociations: [],
     reportBindingPending: null,
     reportBindingRecovery: 'unknown',
@@ -403,6 +405,7 @@ export function createWorkspaceController({
       serial.reportExportDetail++;
       serial.reportExportDownload++;
       next.reportExports = emptyReportExports();
+      next.standaloneExportHistory = emptyApprovedAnalysisDetail();
       next.reportExportDetail = emptyApprovedAnalysisDetail();
       next.reportExportDownload = emptyApprovedAnalysisDetail();
       next.reportExportReceipt = null;
@@ -3201,6 +3204,42 @@ export function createWorkspaceController({
     }
   }
 
+  async function loadStandaloneExportHistory(nextPage = false) {
+    const target = exportReadScope();
+    const prior = state.standaloneExportHistory;
+    if (!target || prior.status === 'loading') return;
+    const after = nextPage ? prior.value?.next_after : null;
+    if (nextPage && !after) return;
+    const current = exportReadFence();
+    emit({ standaloneExportHistory: { ...prior, status: 'loading', error: '' } });
+    const pending = state.standaloneExportHistory;
+    const active = () => current() && state.standaloneExportHistory === pending;
+    try {
+      const path =
+        '/cases/' + target.case_id + '/native-exports' + (after ? '?after=' + after : '');
+      const value = await api(path, {
+        limit: 16384,
+        responseParser: (raw, _, headers) => parseStandaloneExportHistory(raw, target, headers),
+      });
+      if (!active()) return;
+      if (after && value.items.some((item) => item.export_id === after))
+        throw new Error('History page repeated its cursor.');
+      emit({ standaloneExportHistory: { status: 'ready', value, error: '' } });
+    } catch (error) {
+      if (!active()) return;
+      if (error.status === 401) return expired();
+      emit({
+        standaloneExportHistory: {
+          status: 'error',
+          value: prior.value,
+          error: [403, 404].includes(error.status)
+            ? 'Standalone export history is unavailable for this case.'
+            : 'Export history could not be loaded. Check again.',
+        },
+      });
+    }
+  }
+
   async function requestStandaloneExport(purpose) {
     if (locked || checkExpiry() || !manualSessionCurrent() || !reportBindingLaneClear()) return;
     const target = reportContextTarget();
@@ -5496,6 +5535,7 @@ export function createWorkspaceController({
     loadStandalonePreview,
     acknowledgeStandalonePreview,
     requestStandaloneExport,
+    loadStandaloneExportHistory,
     refreshStandaloneExport,
     addReportBindingAssociation,
     removeReportBindingAssociation,

@@ -231,6 +231,54 @@ function StandaloneExport({ controller, state }) {
   );
 }
 
+function StandaloneExportHistory({ controller, state }) {
+  const history = state.standaloneExportHistory;
+  if (!history || !state.selected) return null;
+  const busy = history.status === 'loading';
+  const { items, next_after: nextAfter } = history.value ?? { items: [], next_after: null };
+  return (
+    <section aria-labelledby="standalone-export-history-heading" aria-busy={busy}>
+      <h3 id="standalone-export-history-heading">Standalone export history</h3>
+      <button
+        type="button"
+        disabled={busy || state.sending}
+        onClick={() => controller.loadStandaloneExportHistory()}
+      >
+        {history.value ? 'Refresh newest exports' : 'Load standalone export history'}
+      </button>
+      {busy && <p role="status">Loading export history…</p>}
+      {history.error && <p role="alert">{history.error}</p>}
+      {history.status === 'ready' && items.length === 0 && <p>No standalone exports found.</p>}
+      {items.length > 0 && (
+        <ul aria-label="Standalone exports">
+          {items.map((item) => (
+            <li key={item.export_id}>
+              <time dateTime={item.queued_at}>{new Date(item.queued_at).toLocaleString()}</time>
+              {' · '}
+              {item.audience === 'internal' ? 'Internal' : 'Customer'}
+              {' · '}
+              {item.status === 'completed'
+                ? 'Completed'
+                : item.status === 'expired'
+                  ? 'Expired'
+                  : 'Queued'}
+            </li>
+          ))}
+        </ul>
+      )}
+      {nextAfter && (
+        <button
+          type="button"
+          disabled={busy || state.sending}
+          onClick={() => controller.loadStandaloneExportHistory(true)}
+        >
+          Older exports
+        </button>
+      )}
+    </section>
+  );
+}
+
 function StandalonePreview({ controller, state }) {
   const artifact = state.standaloneArtifact.value;
   const preview = state.standalonePreview;
@@ -471,6 +519,7 @@ export function ReportBindingPanel({ state, controller }) {
           Configured templates loaded for Full report, Servers only and Clients only.
         </p>
       )}
+      <StandaloneExportHistory controller={controller} state={state} />
       {supported && state.standalonePacks && (
         <section aria-labelledby="standalone-pack-heading">
           <h3 id="standalone-pack-heading">Standalone Template Pack</h3>

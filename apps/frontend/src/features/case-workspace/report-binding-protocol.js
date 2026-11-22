@@ -383,6 +383,42 @@ export function parseStandaloneExportStatus(raw, receipt, headers) {
   return c.display(value);
 }
 
+export function parseStandaloneExportHistory(raw, scope, headers) {
+  const value = c.raw(raw);
+  c.shape(value, ['scope', 'items', 'next_after']);
+  sameScope(value.scope, scope);
+  need(
+    headers?.get('cache-control') === 'no-store' &&
+      Array.isArray(value.items) &&
+      value.items.length <= 25,
+  );
+  const ids = new Set();
+  for (const item of value.items) {
+    c.shape(item, [
+      'export_id',
+      'artifact_id',
+      'artifact_sha256',
+      'status',
+      'completed_at',
+      'queued_at',
+      'audience',
+    ]);
+    need(
+      uuid(item.export_id) &&
+        !ids.has(item.export_id) &&
+        uuid(item.artifact_id) &&
+        c.digest(item.artifact_sha256) &&
+        c.utc(item.queued_at) &&
+        ['internal', 'customer'].includes(item.audience) &&
+        ['queued', 'completed', 'expired'].includes(item.status) &&
+        (item.status === 'completed' ? c.utc(item.completed_at) : item.completed_at === null),
+    );
+    ids.add(item.export_id);
+  }
+  need(value.next_after === null || value.next_after === value.items.at(-1)?.export_id);
+  return c.display(value);
+}
+
 export function parseReportBindingPage(value, scope) {
   c.shape(value, ['contract_version', 'scope', 'items', 'next_after']);
   sameScope(value.scope, scope);
