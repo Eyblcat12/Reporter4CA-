@@ -86,6 +86,81 @@ def _require(condition, code="PAIRED_RUNTIME_INSPECTION_FAILED"):
         raise RuntimeInspectionError(code)
 
 
+# SYSTEM_INFO.wProcessorArchitecture and IMAGE_FILE_MACHINE_* names.
+_PROCESSOR_ARCHITECTURES = {0: "x86", 5: "ARM", 6: "IA64", 9: "AMD64", 12: "ARM64"}
+_IMAGE_FILE_MACHINES = {0x014C: "x86", 0x01C4: "ARM", 0x0200: "IA64", 0x8664: "AMD64", 0xAA64: "ARM64"}
+SUPPORTED_ARCHITECTURE = "AMD64"
+
+
+def _architecture_name(processor_architecture, process_machine=None, native_machine=None):
+    """Return the supported native name, or None.
+
+    GetNativeSystemInfo reports AMD64 for an emulated x64 process on ARM64, so
+    when IsWow64Process2 is available its native machine must agree and the
+    process must not run under WOW64. Without IsWow64Process2 (before Windows
+    10 1709) x64 emulation does not exist and GetNativeSystemInfo is final.
+    """
+    name = _PROCESSOR_ARCHITECTURES.get(processor_architecture)
+    if native_machine is not None and (
+        process_machine != 0 or _IMAGE_FILE_MACHINES.get(native_machine) != name
+    ):
+        return None
+    return name if name == SUPPORTED_ARCHITECTURE else None
+
+
+def _native_architecture(kernel=None):
+    """Native Windows architecture through kernel32 only.
+
+    platform.machine() runs a WMI query through COM on CPython 3.12+. On a host
+    with AMSI or an audio overlay that loads MpOav.dll or AudioDevProps2.dll
+    from outside System32 into this process, and the module audit below would
+    then report the inspector's own side effect.
+    """
+    import ctypes as C
+    from ctypes import wintypes as W
+
+    class SystemInfo(C.Structure):
+        _fields_ = [
+            ("wProcessorArchitecture", W.WORD),
+            ("wReserved", W.WORD),
+            ("dwPageSize", W.DWORD),
+            ("lpMinimumApplicationAddress", C.c_void_p),
+            ("lpMaximumApplicationAddress", C.c_void_p),
+            ("dwActiveProcessorMask", C.c_size_t),
+            ("dwNumberOfProcessors", W.DWORD),
+            ("dwProcessorType", W.DWORD),
+            ("dwAllocationGranularity", W.DWORD),
+            ("wProcessorLevel", W.WORD),
+            ("wProcessorRevision", W.WORD),
+        ]
+
+    if kernel is None:
+        kernel = C.WinDLL("kernel32", use_last_error=True)
+    kernel.GetNativeSystemInfo.restype = None
+    kernel.GetNativeSystemInfo.argtypes = [C.POINTER(SystemInfo)]
+    info = SystemInfo()
+    kernel.GetNativeSystemInfo(C.pointer(info))
+    process_machine = native_machine = None
+    try:
+        wow64 = kernel.IsWow64Process2
+    except AttributeError:
+        wow64 = None
+    if wow64 is not None:
+        kernel.GetCurrentProcess.restype = W.HANDLE
+        kernel.GetCurrentProcess.argtypes = []
+        wow64.restype = W.BOOL
+        wow64.argtypes = [W.HANDLE, C.POINTER(W.USHORT), C.POINTER(W.USHORT)]
+        process, native = W.USHORT(), W.USHORT()
+        _require(
+            wow64(kernel.GetCurrentProcess(), C.pointer(process), C.pointer(native)),
+            "PAIRED_RUNTIME_ARCHITECTURE_UNSUPPORTED",
+        )
+        process_machine, native_machine = process.value, native.value
+    name = _architecture_name(info.wProcessorArchitecture, process_machine, native_machine)
+    _require(name is not None, "PAIRED_RUNTIME_ARCHITECTURE_UNSUPPORTED")
+    return name
+
+
 def inspect_current_runtime(profile=None):
     import os
 
@@ -103,7 +178,6 @@ def inspect_current_runtime(profile=None):
         "PAIRED_RUNTIME_INSPECTION_PROFILE_INVALID",
     )
     import ctypes as C
-    import platform
     import sqlite3
     import ssl
     import unicodedata
@@ -111,7 +185,10 @@ def inspect_current_runtime(profile=None):
     from pathlib import Path
 
     runtime = Path(sys.executable).resolve(strict=True).parent
-    _require(C.sizeof(C.c_void_p) == 8 and platform.machine().upper() == "AMD64")
+    kernel = C.WinDLL("kernel32", use_last_error=True)
+    _require(C.sizeof(C.c_void_p) == 8, "PAIRED_RUNTIME_ARCHITECTURE_UNSUPPORTED")
+    # Checked once; the observation reports this same value.
+    architecture = _native_architecture(kernel)
     _require(Path(sys.base_prefix).resolve(strict=True) == runtime)
     if embedded:
         from zipfile import ZipFile
@@ -149,7 +226,6 @@ def inspect_current_runtime(profile=None):
                 confined = Path(origin).resolve(strict=True).is_relative_to(runtime)
             _require(confined, "PAIRED_RUNTIME_STDLIB_ORIGIN_UNEXPECTED")
             stdlib.append(name)
-    kernel = C.WinDLL("kernel32", use_last_error=True)
     kernel.GetCurrentProcess.restype = W.HANDLE
     kernel.GetCurrentProcess.argtypes = []
     kernel.K32EnumProcessModules.restype = W.BOOL
@@ -204,8 +280,8 @@ def inspect_current_runtime(profile=None):
         )
     result = dict(
         contract_version="report-paired-runtime-inspection-v1",
-        python_version=platform.python_version(),
-        architecture=platform.machine(),
+        python_version="%d.%d.%d" % sys.version_info[:3],
+        architecture=architecture,
         pointer_bits=C.sizeof(C.c_void_p) * 8,
         unicode_version=unicodedata.unidata_version,
         isolated_no_site_no_bytecode=True,
