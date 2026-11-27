@@ -1270,10 +1270,13 @@ def _detect_template_mode(document: Any) -> str:
     if first_heading_index is None:
         return "cover"
 
+    # The counts only grow, so the first element that makes the final test true
+    # decides the result; the remaining body (tens of MB in large templates) is
+    # not read. Same result as counting the whole body.
     for child in children[first_heading_index:last_section_index]:
         if child.tag == qn("w:tbl"):
             table_count += 1
-            continue
+            return "full"
 
         if child.tag != qn("w:p"):
             continue
@@ -1289,6 +1292,8 @@ def _detect_template_mode(document: Any) -> str:
             heading_count += 1
         if style_id == "Caption" and text:
             caption_count += 1
+        if heading_count > 1 or caption_count > 0 or non_empty_paragraphs > 3:
+            return "full"
 
     if table_count > 0 or heading_count > 1 or caption_count > 0 or non_empty_paragraphs > 3:
         return "full"
@@ -1309,8 +1314,9 @@ def _capture_template_prototypes(document: Any) -> None:
     compact_enabled = compact_prototype_enabled()
     prototypes: dict[str, Any] = {}
     blueprints: dict[str, TableBlueprint] = {}
+    found = _find_tables_by_headers(document, tuple(prototype_specs.values()))
     for key, headers in prototype_specs.items():
-        table = _find_table_by_headers(document, headers)
+        table = found.get(headers)
         if table is not None:
             prototypes[key] = deepcopy(table._tbl)
             if not compact_enabled:
@@ -1336,27 +1342,51 @@ def _capture_template_prototypes(document: Any) -> None:
     setattr(document, "_reporter_table_blueprints", blueprints)
 
 
-def _find_table_by_headers(document: Any, headers: tuple[str, ...]) -> Any | None:
+def _table_first_row_headers(table: Any) -> tuple[str, ...] | None:
     from docx.table import _Cell
 
+    row = table._tbl.find(_docx_modules()["qn"]("w:tr"))
+    if row is None:
+        return None
+    # Preserve first-row cell/grid-span text semantics without manufacturing
+    # cached Table/Rows or recursive Row.cells closure cycles. Those wrappers
+    # otherwise retain discarded template subtrees until cyclic GC runs and
+    # make lxml detach each large table during trimming.
+    current_headers = []
+    for tc in row.tc_lst:
+        source = tc
+        while source.vMerge == "continue":
+            source = source._tc_above
+        text = _Cell(source, table).text.strip()
+        current_headers.extend([text] * source.grid_span)
+    return tuple(current_headers)
+
+
+def _find_table_by_headers(document: Any, headers: tuple[str, ...]) -> Any | None:
     for table in document.tables:
-        row = table._tbl.find(_docx_modules()["qn"]("w:tr"))
-        if row is None:
-            continue
-        # Preserve first-row cell/grid-span text semantics without manufacturing
-        # cached Table/Rows or recursive Row.cells closure cycles. Those wrappers
-        # otherwise retain discarded template subtrees until cyclic GC runs and
-        # make lxml detach each large table during trimming.
-        current_headers = []
-        for tc in row.tc_lst:
-            source = tc
-            while source.vMerge == "continue":
-                source = source._tc_above
-            text = _Cell(source, table).text.strip()
-            current_headers.extend([text] * source.grid_span)
-        if tuple(current_headers) == headers:
+        if _table_first_row_headers(table) == headers:
             return table
     return None
+
+
+def _find_tables_by_headers(
+    document: Any, wanted: tuple[tuple[str, ...], ...]
+) -> dict[tuple[str, ...], Any]:
+    """The first table, in document order, whose first row reads each wanted tuple.
+
+    Same result as one ``_find_table_by_headers`` call per tuple, in one pass
+    that reads each table's header row once and stops when every tuple is found.
+    """
+    remaining = set(wanted)
+    found: dict[tuple[str, ...], Any] = {}
+    for table in document.tables:
+        if not remaining:
+            break
+        headers = _table_first_row_headers(table)
+        if headers in remaining:
+            found[headers] = table
+            remaining.discard(headers)
+    return found
 
 
 def _replace_template_tokens(
