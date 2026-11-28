@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 PROFILE_SCHEMA_VERSION = "1.0"
@@ -35,6 +36,51 @@ class SemanticRequirement:
     renderer: str
     source: str
     required_fields: tuple[str, ...] = ()
+
+
+# Data only: the default validator does not import or activate malware modules.
+MALWARE_PROFILE_CONTRACT = "malware_analysis_v1"
+MALWARE_BLOCKS = (
+    "scope",
+    "sample",
+    "summary",
+    "methods",
+    "findings",
+    "indicators",
+    "behaviors",
+    "conclusion",
+    "recommendations",
+    "attack_mappings",
+    "limitations",
+    "references",
+    "review",
+)
+MALWARE_REQUIREMENTS = MappingProxyType(
+    {
+        "report.title": SemanticRequirement("text", "metadata.title"),
+        **{
+            f"malware.{block}": SemanticRequirement("rich_text", f"malware.{block}")
+            for block in MALWARE_BLOCKS
+        },
+    }
+)
+MALWARE_REPORT_REQUIREMENTS = MappingProxyType({"malware_analysis": tuple(MALWARE_REQUIREMENTS)})
+
+# ADR47 successor is explicitly opt-in and archive-distinct. These data-only
+# constants keep default/legacy imports independent of enterprise packages.
+MALWARE_EXACT_PROFILE_CONTRACT = "malware_analysis_exact_v2"
+MALWARE_EXACT_REQUIREMENTS = MappingProxyType(
+    {
+        "report.title": SemanticRequirement("exact_text", "metadata.title"),
+        **{
+            f"malware.{block}": SemanticRequirement("exact_rich_text", f"malware_exact.{block}")
+            for block in MALWARE_BLOCKS
+        },
+    }
+)
+MALWARE_EXACT_REPORT_REQUIREMENTS = MappingProxyType(
+    {"malware_analysis": tuple(MALWARE_EXACT_REQUIREMENTS)}
+)
 
 
 COMMON_REQUIREMENTS = {
@@ -182,13 +228,31 @@ class ProfileValidationResult:
         }
 
 
-def validate_template_profile(profile: Any) -> ProfileValidationResult:
+def validate_template_profile(
+    profile: Any, *, profile_contract: str = "legacy"
+) -> ProfileValidationResult:
     """Validate structure, semantic coverage and publication evidence.
 
     A required semantic counts as mapped only when its renderer, source and
     required field mappings match the canonical contract.  This makes the 100%
     gate measurable instead of relying on a user-entered percentage.
     """
+
+    if profile_contract == "legacy":
+        requirements = COMMON_REQUIREMENTS
+        report_requirements = REPORT_REQUIREMENTS
+    elif profile_contract == MALWARE_PROFILE_CONTRACT:
+        requirements = MALWARE_REQUIREMENTS
+        report_requirements = MALWARE_REPORT_REQUIREMENTS
+    elif profile_contract == MALWARE_EXACT_PROFILE_CONTRACT:
+        requirements = MALWARE_EXACT_REQUIREMENTS
+        report_requirements = MALWARE_EXACT_REPORT_REQUIREMENTS
+    else:
+        raise ValueError("Unsupported profile contract.")
+    malware_contract = profile_contract in (
+        MALWARE_PROFILE_CONTRACT,
+        MALWARE_EXACT_PROFILE_CONTRACT,
+    )
 
     errors: list[ProfileIssue] = []
     warnings: list[ProfileIssue] = []
@@ -217,7 +281,21 @@ def validate_template_profile(profile: Any) -> ProfileValidationResult:
                 f"schemaVersion must be {PROFILE_SCHEMA_VERSION}.",
             )
         )
-    if report_type not in REPORT_REQUIREMENTS:
+    if malware_contract:
+        for field, normalized in (
+            ("profileId", profile_id),
+            ("reportType", report_type),
+            ("status", status),
+            ("schemaVersion", schema_version),
+        ):
+            if profile.get(field) != normalized:
+                errors.append(
+                    ProfileIssue(
+                        "profile.exact_value", field, "Native profile values must be exact."
+                    )
+                )
+
+    if report_type not in report_requirements:
         errors.append(ProfileIssue("profile.report_type", "reportType", "Unsupported report type."))
     if status not in PROFILE_STATUSES:
         errors.append(ProfileIssue("profile.status", "status", "Unsupported profile status."))
@@ -236,6 +314,7 @@ def validate_template_profile(profile: Any) -> ProfileValidationResult:
     slot_ids: set[str] = set()
     anchor_keys: set[tuple[str, str]] = set()
     valid_semantics: set[str] = set()
+    seen_semantics: set[str] = set()
     for index, raw_slot in enumerate(slots):
         path = f"slots[{index}]"
         if not isinstance(raw_slot, dict):
@@ -243,7 +322,15 @@ def validate_template_profile(profile: Any) -> ProfileValidationResult:
             continue
         slot_id = _text(raw_slot.get("id"))
         semantic = _text(raw_slot.get("semantic"))
-        requirement = COMMON_REQUIREMENTS.get(semantic)
+        requirement = requirements.get(semantic)
+        if malware_contract and (
+            raw_slot.get("id") != slot_id or raw_slot.get("semantic") != semantic
+        ):
+            errors.append(
+                ProfileIssue(
+                    "slot.exact_value", path, "Native slot identity and semantic must be exact."
+                )
+            )
         if not _IDENTIFIER_PATTERN.fullmatch(slot_id):
             errors.append(ProfileIssue("slot.id", f"{path}.id", "Invalid stable slot identifier."))
         elif slot_id in slot_ids:
@@ -257,13 +344,47 @@ def validate_template_profile(profile: Any) -> ProfileValidationResult:
             )
             continue
 
+        if malware_contract and semantic in seen_semantics:
+            errors.append(
+                ProfileIssue(
+                    "slot.semantic_duplicate", f"{path}.semantic", "Duplicate semantic block."
+                )
+            )
+        seen_semantics.add(semantic)
+        if malware_contract and raw_slot.get("repeat") != "once":
+            errors.append(
+                ProfileIssue("slot.repeat", f"{path}.repeat", "Malware slots require repeat once.")
+            )
+        if malware_contract and raw_slot.get("fields", []) != []:
+            errors.append(
+                ProfileIssue(
+                    "slot.fields", f"{path}.fields", "Malware slots require empty field mappings."
+                )
+            )
+
         repeat = _text(raw_slot.get("repeat", "once"))
         if repeat not in REPEAT_MODES:
             errors.append(ProfileIssue("slot.repeat", f"{path}.repeat", "Invalid repeat mode."))
 
+        if malware_contract and isinstance(raw_slot.get("anchor"), dict):
+            raw_anchor = raw_slot["anchor"]
+            if any(
+                raw_anchor.get(field) != _text(raw_anchor.get(field)) for field in ("kind", "value")
+            ):
+                errors.append(
+                    ProfileIssue(
+                        "slot.anchor_exact_value",
+                        f"{path}.anchor",
+                        "Native anchor kind and value must be exact.",
+                    )
+                )
         anchor_valid = _validate_anchor(raw_slot.get("anchor"), path, anchor_keys, errors)
-        renderer_valid = _text(raw_slot.get("renderer")) == requirement.renderer
-        source_valid = _text(raw_slot.get("source")) == requirement.source
+        renderer_valid = (
+            raw_slot.get("renderer") if malware_contract else _text(raw_slot.get("renderer"))
+        ) == requirement.renderer
+        source_valid = (
+            raw_slot.get("source") if malware_contract else _text(raw_slot.get("source"))
+        ) == requirement.source
         if not renderer_valid:
             errors.append(
                 ProfileIssue(
@@ -285,7 +406,7 @@ def validate_template_profile(profile: Any) -> ProfileValidationResult:
         if anchor_valid and renderer_valid and source_valid and mapped_fields:
             valid_semantics.add(semantic)
 
-    required = REPORT_REQUIREMENTS.get(report_type, ())
+    required = report_requirements.get(report_type, ())
     missing = tuple(semantic for semantic in required if semantic not in valid_semantics)
     mapped = tuple(semantic for semantic in required if semantic in valid_semantics)
     coverage = round((len(mapped) / len(required) * 100) if required else 0.0, 2)

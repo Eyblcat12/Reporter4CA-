@@ -89,3 +89,7 @@ logs/
 # ─── Generated Reports (output) ─────────────────────────────────────────────
 reporter-report-fixed.docx
 *.generated.docx
+
+# Separate generated enterprise workspace assets (build into fresh output).
+apps/frontend/workspace-dist/
+apps/frontend/workspace-dist.observation.json

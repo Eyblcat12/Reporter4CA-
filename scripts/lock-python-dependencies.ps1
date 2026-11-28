@@ -1,5 +1,6 @@
 param(
-    [string]$Python = "python.exe"
+    [string]$Python = "python.exe",
+    [switch]$EnterpriseOnly
 )
 
 $ErrorActionPreference = "Stop"
@@ -33,7 +34,11 @@ function Compile-Lock([string]$InputName, [string]$OutputName) {
     if ($LASTEXITCODE -ne 0) { throw "Could not compile $OutputName." }
 }
 
-Compile-Lock "requirements.txt" "requirements.lock.txt"
-Compile-Lock "requirements-dev.txt" "requirements-dev.lock.txt"
+if ($EnterpriseOnly) {
+    Compile-Lock "requirements-enterprise.txt" "requirements-enterprise.lock.txt"
+} else {
+    Compile-Lock "requirements.txt" "requirements.lock.txt"
+    Compile-Lock "requirements-dev.txt" "requirements-dev.lock.txt"
+}
 
 Write-Host "[Reporter Pro Lock] Lockfiles regenerated with hashes." -ForegroundColor Green

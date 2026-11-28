@@ -4,13 +4,15 @@
   "version": "2.3.3",
   "type": "module",
   "engines": {
-    "node": ">=20.19 <26",
+    "node": ">=20.19 <27",
     "npm": ">=10"
   },
   "scripts": {
     "dev": "vite",
     "dev:test": "node scripts/start-test-server.mjs",
     "build": "vite build",
+    "build:workspace": "node scripts/build-workspace.mjs",
+    "test:workspace": "vitest run --config vitest.workspace.config.js",
     "lint": "eslint . --max-warnings 0",
     "format": "prettier --write \"src/**/*.{js,jsx,css}\" \"e2e/**/*.js\" \"scripts/**/*.mjs\" \"*.js\"",
     "format:check": "prettier --check \"src/**/*.{js,jsx,css}\" \"e2e/**/*.js\" \"scripts/**/*.mjs\" \"*.js\"",

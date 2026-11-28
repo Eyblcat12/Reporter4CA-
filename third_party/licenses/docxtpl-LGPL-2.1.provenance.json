@@ -1,0 +1,10 @@
+{
+  "distribution": "docxtpl",
+  "version": "0.20.2",
+  "upstream_tag": "v0.20.2",
+  "upstream_commit": "cf5437bdf5d30f9362149ddea508d6d9f008b6cd",
+  "source_url": "https://raw.githubusercontent.com/elapouya/python-docx-template/cf5437bdf5d30f9362149ddea508d6d9f008b6cd/LICENSE.txt",
+  "sha256": "9b872a8a070b8ad329c4bd380fb1bf0000f564c75023ec8e1e6803f15364b9e9",
+  "size_bytes": 26461,
+  "note": "Verbatim supplemental license from exact upstream release tag; original wheel and RECORD unchanged."
+}

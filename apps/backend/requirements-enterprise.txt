@@ -1,0 +1,8 @@
+# Optional enterprise analysis runtime; desktop requirements remain separate.
+-r requirements.txt
+-c requirements.lock.txt
+
+# PostgreSQL repository and standards-based OIDC verification.
+psycopg[binary]==3.3.6
+PyJWT[crypto]==2.15.1
+cryptography==50.0.2
